@@ -1292,8 +1292,14 @@ function CaseModal({caseData, onSave, onClose, masters, currentUser}) {
   const set = (k,v) => setForm(f=>({...f,[k]:v}));
   const setDateField = (f,v) => setForm(fm=>({...fm, dateFields:{...(fm.dateFields||{}), [f]:v}}));
   // 「日」は任意。未選択時はキー自体を持たせない（Firebaseはundefined不可のため）
-  // 依頼待ち・依頼受付のときは、対象年月の手入力＝手続き予定日の入力として予定日にも反映する
-  const withPlanned = nf => { if (isPlannedStatus(nf.status)) { setKey(nf, 'plannedMonth', nf.targetMonth); setKey(nf, 'plannedDay', nf.targetDay); } return nf; };
+  // 対象年月の手入力は、現在のステータスに対応する記録にも反映する
+  //   依頼待ち・依頼受付→手続き予定日、手続き済→手続き実施日、納品済→納品日、請求済→請求月（月のみ）。担当者名は変えない
+  const withPlanned = nf => {
+    if (isPlannedStatus(nf.status)) { setKey(nf, 'plannedMonth', nf.targetMonth); setKey(nf, 'plannedDay', nf.targetDay); return nf; }
+    const r = CASE_STATUS_RECORDS[nf.status];
+    if (r) { setKey(nf, r.month, nf.targetMonth); if (r.day) setKey(nf, r.day, nf.targetDay); }
+    return nf;
+  };
   const setDay = v => setForm(f => { const nf={...f}; if(v) nf.targetDay=v; else delete nf.targetDay; return withPlanned(nf); });
   const setTargetMonth = v => setForm(f => withPlanned({...f, targetMonth: v}));
   // 対象人数：入力に合わせて請求金額を自動計算。人数を消したときは、自動計算した金額のままなら請求金額も空に戻す
