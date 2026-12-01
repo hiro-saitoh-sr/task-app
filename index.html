@@ -973,21 +973,50 @@ function toYearMonth(str) {
   return str;
 }
 // 対象年月の表示：日が入っていれば「2026年7月3日」、なければ「2026年7月」
-// ステータス変更時の対象年月の自動記録（案件管理の個別変更のみ。一括請求済・月変・年更には使わない）
-//   納品済に変更 → その日の年月日 ／ 請求済に変更 → 前月（日なし。月初に前月分を請求済にする運用のため）
-// 変更前と同じステータスなら何もしない。記録後も手動で編集可能。
-function applyStatusTargetMonth(c, newStatus) {
+/* ── ステータスごとの記録（案件管理のみ。月変チェック・年更算定・一括請求済では使わない） ──
+   真の記録（自動では上書きしない）：
+     手続き予定日 plannedMonth/plannedDay（依頼待ち・依頼受付で手入力）
+     手続き実施日 doneMonth/doneDay + 実施者 doneBy（手続き済になった瞬間）
+     納品日 deliveredMonth/deliveredDay + 納品者 deliveredBy（納品済になった瞬間）
+     請求月 billedMonth + 請求処理者 billedBy（請求済になった瞬間、日なし）
+   表示・集計用：targetMonth/targetDay（一覧・絞り込み・請求集計・業務監査員・ポータルが読む既存項目）
+     ステータス変更時は、新しいステータスに対応する真の記録を表示用へ写す（記録がなければ表示用はそのまま）。
+     繰り越しボタンは表示用だけを書き換える。
+   キーは値があるときだけ持たせる（Firebaseはundefined不可。既存案件には項目が増えない）。 */
+const CASE_STATUS_RECORDS = {
+  '手続き済': {month:'doneMonth',      day:'doneDay',      by:'doneBy',      label:'手続き実施日', byLabel:'実施者'},
+  '納品済':   {month:'deliveredMonth', day:'deliveredDay', by:'deliveredBy', label:'納品日',       byLabel:'納品者'},
+  '請求済':   {month:'billedMonth',    day:null,           by:'billedBy',    label:'請求月',       byLabel:'請求処理者'},
+};
+const isPlannedStatus = s => s === '依頼待ち' || s === '依頼受付';
+// 表示用の対象年月に使う真の記録 {month, day}（記録がなければ null）
+function caseRecordDate(c, status) {
+  if (isPlannedStatus(status)) return c.plannedMonth ? {month: c.plannedMonth, day: c.plannedDay || null} : null;
+  const r = CASE_STATUS_RECORDS[status];
+  if (!r || !c[r.month]) return null;
+  return {month: c[r.month], day: r.day ? (c[r.day] || null) : null};
+}
+function setKey(obj, k, v) { if (v === null || v === undefined || v === '') delete obj[k]; else obj[k] = v; }
+function setDisplayDate(c, d) { c.targetMonth = d.month; setKey(c, 'targetDay', d.day); }
+// ステータス変更（案件一覧のステータス欄・編集画面のステータス選択）
+function applyCaseStatusChange(c, newStatus, staffName) {
   if (!c || c.status === newStatus) return {...c, status: newStatus};
-  const now = new Date();
   const next = {...c, status: newStatus};
-  if (newStatus === '納品済') {
-    next.targetMonth = `${now.getFullYear()}年${now.getMonth()+1}月`;
-    next.targetDay = now.getDate();
-  } else if (newStatus === '請求済') {
-    const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    next.targetMonth = `${prev.getFullYear()}年${prev.getMonth()+1}月`;
-    delete next.targetDay;
+  // 既存案件で予定日の記録がない場合：依頼受付から進める時点の表示値を予定日として控える
+  if (isPlannedStatus(c.status) && !c.plannedMonth && c.targetMonth) {
+    next.plannedMonth = c.targetMonth;
+    setKey(next, 'plannedDay', c.targetDay);
   }
+  // 手続き済・納品済・請求済になった瞬間の記録（すでに記録があれば上書きしない）
+  const r = CASE_STATUS_RECORDS[newStatus];
+  if (r && !next[r.month]) {
+    const now = new Date();
+    next[r.month] = `${now.getFullYear()}年${now.getMonth()+1}月`;
+    if (r.day) next[r.day] = now.getDate();
+    setKey(next, r.by, staffName);
+  }
+  const d = caseRecordDate(next, newStatus);
+  if (d) setDisplayDate(next, d);
   return next;
 }
 
@@ -1014,6 +1043,35 @@ const DELIVERY_MAIL_BCC = 'info@saitoh-sr.com';
 ══════════════════════════════════════════ */
 function StatusBadge({status}) {
   return <span className={`status-${status} text-xs font-semibold px-2 py-1 rounded-full whitespace-nowrap`}>{status}</span>;
+}
+
+// 編集画面「ステータスごとの記録」の1行（年月・日・担当者）
+function CaseRecordRow({label, active, month, day, onMonth, onDay, byLabel, by, onBy, assignees}) {
+  const names = (assignees||[]).map(a => a.name).filter(Boolean);
+  if (by && !names.includes(by)) names.push(by);
+  const box = {minHeight:'34px', fontSize:'15px', border:'1px solid #9ca3af', borderRadius:'6px', padding:'4px 6px', background:'white', boxSizing:'border-box'};
+  return (
+    <div className="flex items-center gap-2 py-1 flex-wrap">
+      <span className={`text-sm w-28 shrink-0 ${active ? 'font-bold text-blue-700' : 'text-gray-600'}`}>{label}{active && <span className="text-xs font-normal">（表示中）</span>}</span>
+      <div style={{width:'150px'}}><YearMonthPicker value={month||''} onChange={onMonth} placeholder="未記録" /></div>
+      {onDay
+        ? <select value={day ? String(day) : ''} onChange={e=>onDay(e.target.value ? Number(e.target.value) : null)} style={{...box, width:'76px'}}>
+            <option value="">日</option>
+            {Array.from({length:31},(_,i)=>i+1).map(d=><option key={d} value={d}>{d}日</option>)}
+          </select>
+        : <span style={{width:'76px'}} />}
+      {onBy && (
+        <>
+          <span className="text-xs text-gray-500">{byLabel}</span>
+          <select value={by||''} onChange={e=>onBy(e.target.value)} style={{...box, width:'120px'}}>
+            <option value=""></option>
+            {names.map(n=><option key={n} value={n}>{n}</option>)}
+          </select>
+        </>
+      )}
+      {month && <button type="button" className="text-xs text-gray-400 hover:text-red-500" onClick={()=>{onMonth(''); if(onDay) onDay(null); if(onBy) onBy('');}}>消去</button>}
+    </div>
+  );
 }
 
 /* ══════════════════════════════════════════
@@ -1227,7 +1285,19 @@ function CaseModal({caseData, onSave, onClose, masters, currentUser}) {
   const set = (k,v) => setForm(f=>({...f,[k]:v}));
   const setDateField = (f,v) => setForm(fm=>({...fm, dateFields:{...(fm.dateFields||{}), [f]:v}}));
   // 「日」は任意。未選択時はキー自体を持たせない（Firebaseはundefined不可のため）
-  const setDay = v => setForm(f => { const nf={...f}; if(v) nf.targetDay=v; else delete nf.targetDay; return nf; });
+  // 依頼待ち・依頼受付のときは、対象年月の手入力＝手続き予定日の入力として予定日にも反映する
+  const withPlanned = nf => { if (isPlannedStatus(nf.status)) { setKey(nf, 'plannedMonth', nf.targetMonth); setKey(nf, 'plannedDay', nf.targetDay); } return nf; };
+  const setDay = v => setForm(f => { const nf={...f}; if(v) nf.targetDay=v; else delete nf.targetDay; return withPlanned(nf); });
+  const setTargetMonth = v => setForm(f => withPlanned({...f, targetMonth: v}));
+  // 記録欄の手動修正。現在のステータスに対応する記録を直したときは表示用の対象年月にも反映する
+  const setRecord = (key, v) => setForm(f => {
+    const nf = {...f};
+    setKey(nf, key, v);
+    const d = caseRecordDate(nf, nf.status);
+    const matches = isPlannedStatus(nf.status) ? key.startsWith('planned') : (CASE_STATUS_RECORDS[nf.status] && Object.values(CASE_STATUS_RECORDS[nf.status]).includes(key));
+    if (matches && d) setDisplayDate(nf, d);
+    return nf;
+  });
   // 対象人数：入力に合わせて請求金額を自動計算。人数を消したときは、自動計算した金額のままなら請求金額も空に戻す
   // （未入力時はキー自体を持たせない＝既存案件・他の手続きの案件にはフィールドが増えない）
   // 基本料金・1人あたり単価：案件ごとに広幸さんのみ変更可。未設定（キーなし）・空欄ならデフォルト値（2,500円・200円）で計算
@@ -1356,7 +1426,7 @@ function CaseModal({caseData, onSave, onClose, masters, currentUser}) {
                 ? <select value={form.status} disabled style={{opacity:1,cursor:'default'}}>
                     <option value={form.status}>{form.status}</option>
                   </select>
-                : <select value={form.status} onChange={e=>{const v=e.target.value; setForm(f=>applyStatusTargetMonth(f, v)); clearErr('targetMonth');}}>
+                : <select value={form.status} onChange={e=>{const v=e.target.value; const staff=loginStaffName(masters, currentUser); setForm(f=>applyCaseStatusChange(f, v, staff)); clearErr('targetMonth');}}>
                     {STATUSES.filter(s=>s!=='請求済'||isHiro).map(s=><option key={s}>{s}</option>)}
                   </select>
               }
@@ -1509,7 +1579,7 @@ function CaseModal({caseData, onSave, onClose, masters, currentUser}) {
               <label className="block text-sm font-semibold text-gray-600 mb-1">{isNew ? '対象年月日' : '対象年月'} <span className="text-red-500">*</span>{!isNew && <span className="text-gray-400 font-normal">（日は任意）</span>}</label>
               <div style={{display:'flex', gap:'8px', alignItems:'flex-start'}}>
                 <div style={{flex:1, minWidth:0}}>
-                  <YearMonthPicker value={form.targetMonth} onChange={v=>{set('targetMonth',v);clearErr('targetMonth');}} style={errors.targetMonth?{borderColor:'#ef4444'}:{}} />
+                  <YearMonthPicker value={form.targetMonth} onChange={v=>{setTargetMonth(v);clearErr('targetMonth');}} style={errors.targetMonth?{borderColor:'#ef4444'}:{}} />
                 </div>
                 <select
                   value={form.targetDay ? String(form.targetDay) : ''}
@@ -1522,6 +1592,21 @@ function CaseModal({caseData, onSave, onClose, masters, currentUser}) {
               {errors.targetMonth && <p className="text-red-500 text-xs mt-1">{errors.targetMonth}</p>}
             </div>
           </div>
+
+          {!isNew && (
+            <div className="mb-6 border border-gray-200 rounded-lg p-3 bg-gray-50">
+              <div className="text-sm font-semibold text-gray-600 mb-1">ステータスごとの記録</div>
+              <p className="text-xs text-gray-400 mb-2">ステータスを変えた日と、変えた人（ログイン中のアカウント）を自動で記録します。修正もできます。現在のステータスの記録を直すと、上の対象年月にも反映されます。</p>
+              <CaseRecordRow label="手続き予定日" active={isPlannedStatus(form.status)}
+                month={form.plannedMonth} day={form.plannedDay} onMonth={v=>setRecord('plannedMonth',v)} onDay={v=>setRecord('plannedDay',v)} />
+              {Object.entries(CASE_STATUS_RECORDS).map(([st, r]) => (
+                <CaseRecordRow key={st} label={r.label} active={form.status===st}
+                  month={form[r.month]} onMonth={v=>setRecord(r.month,v)}
+                  day={r.day ? form[r.day] : undefined} onDay={r.day ? (v=>setRecord(r.day,v)) : null}
+                  byLabel={r.byLabel} by={form[r.by]} onBy={v=>setRecord(r.by,v)} assignees={masters.assignees} />
+              ))}
+            </div>
+          )}
 
           <div className="flex gap-3 justify-end">
             <button type="button" className="btn btn-secondary" onClick={onClose}>キャンセル</button>
@@ -1787,7 +1872,14 @@ function CaseListScreen({cases, setCases, masters, currentUser, checks, payrolls
     const curMonth = `${now.getFullYear()}年${now.getMonth()+1}月`;
     const ids = new Set(carryOverTargets.map(c => c.id));
     if (ids.size === 0) { setShowCarryOver(false); return; }
-    setCases(p => p.map(c => ids.has(c.id) ? {...c, targetMonth: curMonth, targetDay: 1} : c));
+    // 表示用の対象年月だけを書き換える（真の記録は変えない）。
+    // 予定日の記録がない既存の依頼受付案件は、書き換え前の値を手続き予定日として先に控える
+    setCases(p => p.map(c => {
+      if (!ids.has(c.id)) return c;
+      const next = {...c, targetMonth: curMonth, targetDay: 1};
+      if (isPlannedStatus(c.status) && !c.plannedMonth) { next.plannedMonth = c.targetMonth; setKey(next, 'plannedDay', c.targetDay); }
+      return next;
+    }));
     setShowCarryOver(false);
     setBulkBillMsg(`${ids.size}件の対象年月を${curMonth}1日に繰り越しました`);
     setTimeout(() => setBulkBillMsg(''), 4000);
@@ -2039,7 +2131,8 @@ function CaseListScreen({cases, setCases, masters, currentUser, checks, payrolls
                       : <select value={c.status}
                             onChange={!isHiro&&c.status==='請求済' ? undefined : e=>{
                               const newStatus = e.target.value;
-                              setCases(p=>p.map(x=>x.id===c.id?applyStatusTargetMonth(x, newStatus):x));
+                              const staff = loginStaffName(masters, currentUser);
+                              setCases(p=>p.map(x=>x.id===c.id?applyCaseStatusChange(x, newStatus, staff):x));
                             }}
                             disabled={!isHiro&&c.status==='請求済'}
                             className={`status-${c.status} text-xs font-semibold px-2 py-1 rounded-full border-0 ${!isHiro&&c.status==='請求済'?'':'cursor-pointer'}`}
@@ -2142,10 +2235,15 @@ function CaseListScreen({cases, setCases, masters, currentUser, checks, payrolls
                   </table>
                 </div>
             }
+            {carryOverTargets.length > 0 && (
+              <p className="text-sm font-semibold text-gray-700 mb-3">
+                内訳：{['依頼受付','手続き済'].map(st => `${st}${carryOverTargets.filter(c=>c.status===st).length}件`).join('・')}、合計{carryOverTargets.length}件
+                <span className="block text-xs font-normal text-gray-500 mt-1">変わるのは一覧の対象年月だけです。手続き予定日・手続き実施日などの記録は変わりません。</span>
+              </p>
+            )}
             <div className="flex items-center gap-3 justify-end">
-              <span className="text-sm text-gray-500 mr-auto">{carryOverTargets.length}件</span>
               <button className="btn btn-secondary" onClick={()=>setShowCarryOver(false)}>キャンセル</button>
-              {carryOverTargets.length > 0 && <button className="btn btn-primary" onClick={handleCarryOver}>実行する</button>}
+              {carryOverTargets.length > 0 && <button className="btn btn-primary" onClick={handleCarryOver}>{`この${carryOverTargets.length}件を${new Date().getFullYear()}年${new Date().getMonth()+1}月1日に繰り越す`}</button>}
             </div>
           </div>
         </div>
