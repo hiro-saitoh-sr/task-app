@@ -973,6 +973,24 @@ function toYearMonth(str) {
   return str;
 }
 // 対象年月の表示：日が入っていれば「2026年7月3日」、なければ「2026年7月」
+// ステータス変更時の対象年月の自動記録（案件管理の個別変更のみ。一括請求済・月変・年更には使わない）
+//   納品済に変更 → その日の年月日 ／ 請求済に変更 → 前月（日なし。月初に前月分を請求済にする運用のため）
+// 変更前と同じステータスなら何もしない。記録後も手動で編集可能。
+function applyStatusTargetMonth(c, newStatus) {
+  if (!c || c.status === newStatus) return {...c, status: newStatus};
+  const now = new Date();
+  const next = {...c, status: newStatus};
+  if (newStatus === '納品済') {
+    next.targetMonth = `${now.getFullYear()}年${now.getMonth()+1}月`;
+    next.targetDay = now.getDate();
+  } else if (newStatus === '請求済') {
+    const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    next.targetMonth = `${prev.getFullYear()}年${prev.getMonth()+1}月`;
+    delete next.targetDay;
+  }
+  return next;
+}
+
 function formatTargetYMD(targetMonth, targetDay) {
   if (!targetMonth) return targetMonth;
   return targetDay ? `${targetMonth}${targetDay}日` : targetMonth;
@@ -1310,8 +1328,8 @@ function CaseModal({caseData, onSave, onClose, masters, currentUser}) {
     const newErrors = {receivedDate:'', targetMonth:''};
     if (!validateDateInput(form.receivedDate)) newErrors.receivedDate='正しい日付を入力してください（例：2026/4/1）';
     if (!form.targetMonth) newErrors.targetMonth='対象年月を選択してください';
-    // 対象日：新規登録時のみ必須（既存案件の編集は日なしのままでも保存可）
-    else if (isNew && !form.targetDay) newErrors.targetMonth='対象日（日）を選択してください';
+    // 対象日：新規登録時のみ必須（既存案件の編集は日なしのままでも保存可）。請求済は月のみで記録するため不要
+    else if (isNew && !form.targetDay && form.status !== '請求済') newErrors.targetMonth='対象日（日）を選択してください';
     if (newErrors.receivedDate || newErrors.targetMonth) { setErrors(newErrors); return; }
     // 基本料金・単価は、空欄またはデフォルト値と同じなら保存しない（デフォルトで計算される）
     const saved = {...form, billingAmount: amt, receivedDate: formatDate(form.receivedDate)};
@@ -1338,7 +1356,7 @@ function CaseModal({caseData, onSave, onClose, masters, currentUser}) {
                 ? <select value={form.status} disabled style={{opacity:1,cursor:'default'}}>
                     <option value={form.status}>{form.status}</option>
                   </select>
-                : <select value={form.status} onChange={e=>set('status',e.target.value)}>
+                : <select value={form.status} onChange={e=>{const v=e.target.value; setForm(f=>applyStatusTargetMonth(f, v)); clearErr('targetMonth');}}>
                     {STATUSES.filter(s=>s!=='請求済'||isHiro).map(s=><option key={s}>{s}</option>)}
                   </select>
               }
@@ -1753,6 +1771,28 @@ function CaseListScreen({cases, setCases, masters, currentUser, checks, payrolls
     setTimeout(() => setBulkBillMsg(''), 4000);
   };
 
+  // 対象年月の繰り越し：依頼受付・手続き済で対象年月が過去月の案件を、当月1日へまとめて更新する
+  // （絞り込みに関係なく全案件が対象。取消済・年更算定専用案件・対象年月なしは対象外）
+  const [showCarryOver, setShowCarryOver] = useState(false);
+  const carryOverTargets = useMemo(() => {
+    const now = new Date();
+    const curYM = now.getFullYear() * 100 + (now.getMonth() + 1);
+    return cases.filter(c => !c.cancelled && !c.isAnnualOnly
+      && (c.status === '依頼受付' || c.status === '手続き済')
+      && parseYM(c.targetMonth) > 0 && parseYM(c.targetMonth) < curYM)
+      .sort((a, b) => (parseYM(a.targetMonth) - parseYM(b.targetMonth)) || ((Number(a.targetDay)||0) - (Number(b.targetDay)||0)) || ((a.id||0) - (b.id||0)));
+  }, [cases, showCarryOver]);
+  const handleCarryOver = () => {
+    const now = new Date();
+    const curMonth = `${now.getFullYear()}年${now.getMonth()+1}月`;
+    const ids = new Set(carryOverTargets.map(c => c.id));
+    if (ids.size === 0) { setShowCarryOver(false); return; }
+    setCases(p => p.map(c => ids.has(c.id) ? {...c, targetMonth: curMonth, targetDay: 1} : c));
+    setShowCarryOver(false);
+    setBulkBillMsg(`${ids.size}件の対象年月を${curMonth}1日に繰り越しました`);
+    setTimeout(() => setBulkBillMsg(''), 4000);
+  };
+
   const handleExportExcel = () => {
     if (typeof XLSX === 'undefined') { alert('Excel出力ライブラリの読み込みに失敗しました。ページを再読み込みしてください。'); return; }
     const wb = buildBackupWorkbook({cases, checks, payrolls, masters});
@@ -1808,6 +1848,9 @@ function CaseListScreen({cases, setCases, masters, currentUser, checks, payrolls
                 納品済を一括請求済に
               </button>
             )}
+            <button className="btn btn-secondary flex items-center gap-2" onClick={()=>setShowCarryOver(true)}>
+              対象年月を繰り越す
+            </button>
             <button className="btn btn-primary flex items-center gap-2" onClick={()=>setShowNew(true)}>
               <span className="text-lg font-bold">＋</span> 新規案件登録
             </button>
@@ -1996,7 +2039,7 @@ function CaseListScreen({cases, setCases, masters, currentUser, checks, payrolls
                       : <select value={c.status}
                             onChange={!isHiro&&c.status==='請求済' ? undefined : e=>{
                               const newStatus = e.target.value;
-                              setCases(p=>p.map(x=>x.id===c.id?{...x,status:newStatus}:x));
+                              setCases(p=>p.map(x=>x.id===c.id?applyStatusTargetMonth(x, newStatus):x));
                             }}
                             disabled={!isHiro&&c.status==='請求済'}
                             className={`status-${c.status} text-xs font-semibold px-2 py-1 rounded-full border-0 ${!isHiro&&c.status==='請求済'?'':'cursor-pointer'}`}
@@ -2061,6 +2104,52 @@ function CaseListScreen({cases, setCases, masters, currentUser, checks, payrolls
               onClose={()=>setCancelCase(null)} />
       )}
       {mailPopupCase && <DeliveryMailModal caseData={mailPopupCase} masters={masters} currentUser={currentUser} onClose={()=>setMailPopupCase(null)} />}
+      {showCarryOver && (
+        <div className="modal-overlay">
+          <div className="modal-box" style={{width:'720px', maxHeight:'85vh', display:'flex', flexDirection:'column'}}>
+            <div className="flex items-center justify-between mb-2">
+              <h2 className="text-lg font-bold text-gray-800">対象年月を繰り越す</h2>
+              <button onClick={()=>setShowCarryOver(false)} className="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
+            </div>
+            <p className="text-sm text-gray-600 mb-3">
+              ステータスが「依頼受付」「手続き済」で、対象年月が今月より前の案件です（取消済は除く）。
+              実行すると、対象年月を<strong>{`${new Date().getFullYear()}年${new Date().getMonth()+1}月1日`}</strong>に更新します。
+            </p>
+            {carryOverTargets.length === 0
+              ? <p className="text-sm text-gray-500 py-6 text-center">繰り越しの対象になる案件はありません。</p>
+              : <div style={{overflowY:'auto', flex:1}} className="border border-gray-200 rounded-lg mb-3">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 sticky top-0">
+                      <tr className="text-left text-xs text-gray-500">
+                        <th className="px-3 py-2">顧客名</th>
+                        <th className="px-3 py-2">手続き</th>
+                        <th className="px-3 py-2">従業員名</th>
+                        <th className="px-3 py-2">ステータス</th>
+                        <th className="px-3 py-2 whitespace-nowrap">現在の対象年月</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {carryOverTargets.map(c => (
+                        <tr key={c.id}>
+                          <td className="px-3 py-2">{c.customerName}</td>
+                          <td className="px-3 py-2">{c.procedure}</td>
+                          <td className="px-3 py-2 text-gray-600">{c.employeeName}</td>
+                          <td className="px-3 py-2"><StatusBadge status={c.status} /></td>
+                          <td className="px-3 py-2 text-gray-600 whitespace-nowrap">{formatTargetYMD(c.targetMonth, c.targetDay)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+            }
+            <div className="flex items-center gap-3 justify-end">
+              <span className="text-sm text-gray-500 mr-auto">{carryOverTargets.length}件</span>
+              <button className="btn btn-secondary" onClick={()=>setShowCarryOver(false)}>キャンセル</button>
+              {carryOverTargets.length > 0 && <button className="btn btn-primary" onClick={handleCarryOver}>実行する</button>}
+            </div>
+          </div>
+        </div>
+      )}
       {showAlert36 && (
         <div className="modal-overlay">
           <div className="modal-box" style={{width:'480px', maxHeight:'80vh', overflowY:'auto'}}>
