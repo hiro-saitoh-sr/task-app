@@ -974,7 +974,7 @@ function toYearMonth(str) {
 }
 // 対象年月の表示：日が入っていれば「2026年7月3日」、なければ「2026年7月」
 /* ── ステータスごとの記録（案件管理のみ。月変チェック・年更算定・一括請求済では使わない） ──
-   真の記録（自動では上書きしない）：
+   真の記録（手続き予定日は自動では上書きしない。手続き済・納品済・請求済は前の段階から進めるたびに上書き）：
      手続き予定日 plannedMonth/plannedDay（依頼待ち・依頼受付で手入力）
      手続き実施日 doneMonth/doneDay + 実施者 doneBy（手続き済になった瞬間）
      納品日 deliveredMonth/deliveredDay + 納品者 deliveredBy（納品済になった瞬間）
@@ -989,6 +989,8 @@ const CASE_STATUS_RECORDS = {
   '請求済':   {month:'billedMonth',    day:null,           by:'billedBy',    label:'請求月',       byLabel:'請求処理者'},
 };
 const isPlannedStatus = s => s === '依頼待ち' || s === '依頼受付';
+// 段階の順番（依頼待ち・依頼受付＝0）。記録の上書き・表示範囲の判定に使う
+const caseStageIndex = s => isPlannedStatus(s) ? 0 : ({'手続き済':1, '納品済':2, '請求済':3}[s] ?? -1);
 // 表示用の対象年月に使う真の記録 {month, day}（記録がなければ null）
 function caseRecordDate(c, status) {
   if (isPlannedStatus(status)) return c.plannedMonth ? {month: c.plannedMonth, day: c.plannedDay || null} : null;
@@ -1007,9 +1009,10 @@ function applyCaseStatusChange(c, newStatus, staffName) {
     next.plannedMonth = c.targetMonth;
     setKey(next, 'plannedDay', c.targetDay);
   }
-  // 手続き済・納品済・請求済になった瞬間の記録（すでに記録があれば上書きしない）
+  // 手続き済・納品済・請求済に進めた（前の段階から到達した）ときは、毎回その日付・ログイン中の担当者で上書きする。
+  // 後ろの段階から戻したときは上書きしない（戻した段階の記録をそのまま表示）。手続き予定日は自動では変えない
   const r = CASE_STATUS_RECORDS[newStatus];
-  if (r && !next[r.month]) {
+  if (r && caseStageIndex(newStatus) > caseStageIndex(c.status)) {
     const now = new Date();
     next[r.month] = `${now.getFullYear()}年${now.getMonth()+1}月`;
     if (r.day) next[r.day] = now.getDate();
@@ -1045,7 +1048,8 @@ function StatusBadge({status}) {
   return <span className={`status-${status} text-xs font-semibold px-2 py-1 rounded-full whitespace-nowrap`}>{status}</span>;
 }
 
-// 編集画面「ステータスごとの記録」（読み取り専用）。到達済みの段階だけを「担当者　ステータス　日付」で並べる
+// 編集画面「ステータスごとの記録」（読み取り専用）。依頼受付〜現在のステータスまでの段階の記録だけを「担当者　ステータス　日付」で並べる
+//   （現在より先の段階の記録はデータとして残すが表示しない）
 //   依頼受付：受付時の担当者欄（assignee）と手続き予定日（記録がなければ依頼受付中の対象年月）
 //   手続き済・納品済：実施者／納品者と年月日、請求済：請求処理者と年月
 function caseStatusRecordLines(c) {
@@ -1054,7 +1058,7 @@ function caseStatusRecordLines(c) {
     : (isPlannedStatus(c.status) && c.targetMonth ? {month: c.targetMonth, day: c.targetDay} : null);
   if (planned) lines.push({by: c.assignee || '', status: '依頼受付', date: formatTargetYMD(planned.month, planned.day)});
   Object.entries(CASE_STATUS_RECORDS).forEach(([st, r]) => {
-    if (c[r.month]) lines.push({by: c[r.by] || '', status: st, date: formatTargetYMD(c[r.month], r.day ? c[r.day] : null)});
+    if (c[r.month] && caseStageIndex(st) <= caseStageIndex(c.status)) lines.push({by: c[r.by] || '', status: st, date: formatTargetYMD(c[r.month], r.day ? c[r.day] : null)});
   });
   return lines;
 }
