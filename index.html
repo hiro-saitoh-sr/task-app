@@ -785,7 +785,7 @@ function buildCustomerMasterExportRows(customers) {
 }
 
 const PROCEDURE_MASTER_EXCEL_HEADERS = ['id', '手続き名', 'グループ', '日付フィールド設定', '対象人数入力', '標準請求金額'];
-const ASSIGNEE_MASTER_EXCEL_HEADERS  = ['id', '名称', 'メールアドレス'];
+const ASSIGNEE_MASTER_EXCEL_HEADERS  = ['id', '名称', 'メールアドレス', '署名用フルネーム'];
 const PARTNER_MASTER_BASE_HEADERS    = ['id', '名称', '担当者名', 'メールアドレス', '担当顧問先'];
 
 const masterList = v => Array.isArray(v) ? v.filter(Boolean) : (v && typeof v === 'object' ? Object.values(v).filter(Boolean) : []);
@@ -819,6 +819,7 @@ function buildAssigneeMasterExportRows(assignees) {
     'id':   a.id ?? '',
     '名称': a.name || '',
     'メールアドレス': a.email || '',
+    '署名用フルネーム': a.署名用フルネーム || '',
   }));
 }
 
@@ -1616,7 +1617,7 @@ function CaseModal({caseData, onSave, onClose, masters, currentUser}) {
 /* ══════════════════════════════════════════
    納品メール下書き作成ポップアップ
 ══════════════════════════════════════════ */
-// 署名：「社会保険労務士齊藤事務所」の後に全角スペース＋担当者名（挨拶文と同じ deliveryMailSenderName の結果。空なら事務所名のみ）
+// 署名：「社会保険労務士齊藤事務所」の後に全角スペース＋担当者名（deliveryMailSignatureName の結果。空なら事務所名のみ）
 const deliveryMailSignature = senderName => `＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/
 
 社会保険労務士齊藤事務所${senderName ? '　' + senderName : ''}
@@ -1631,14 +1632,24 @@ Web：https://saitoh-sr.com/
 
 ＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/`;
 
-// 納品メールの差出人名（ログイン中のアカウント → 担当者マスタのemail で照合。見つからなければ案件の担当者名）
-function deliveryMailSenderName(masters, caseData, currentUser) {
+// ログイン中のアカウント → 担当者マスタのemail で照合した担当者レコード（見つからなければ null）
+function deliveryMailSenderRecord(masters, currentUser) {
   const loginEmail = String((fbAuth.currentUser && fbAuth.currentUser.email) || (currentUser && currentUser.email) || '').trim().toLowerCase();
-  const matched = loginEmail
-    ? masterList(masters && masters.assignees).find(a => String(a.email || '').trim().toLowerCase() === loginEmail)
+  return loginEmail
+    ? masterList(masters && masters.assignees).find(a => String(a.email || '').trim().toLowerCase() === loginEmail) || null
     : null;
+}
+// 納品メールの差出人名（挨拶文用。ログイン中のアカウント → 担当者マスタのemail で照合。見つからなければ案件の担当者名）
+function deliveryMailSenderName(masters, caseData, currentUser) {
+  const matched = deliveryMailSenderRecord(masters, currentUser);
   const name = matched && String(matched.name || '').trim();
   return name || String(caseData.assignee || '').trim();
+}
+// 署名用の名前：照合できた担当者に「署名用フルネーム」があればそれを使い、なければ挨拶文と同じ名前
+function deliveryMailSignatureName(masters, caseData, currentUser) {
+  const matched = deliveryMailSenderRecord(masters, currentUser);
+  const fullName = matched && String(matched.署名用フルネーム || '').trim();
+  return fullName || deliveryMailSenderName(masters, caseData, currentUser);
 }
 
 function DeliveryMailModal({caseData, masters, onClose, currentUser}) {
@@ -1709,7 +1720,7 @@ function DeliveryMailModal({caseData, masters, onClose, currentUser}) {
   const selfIntroLine = `社会保険労務士齊藤事務所${assigneeName ? 'の' + assigneeName : ''}でございます。`;
 
   const subject = '【お手続き完了のお知らせ】社会保険労務士齊藤事務所';
-  const body = `${companyName}\n${greetingLines.join('\n')}\n\nお世話になっております。\n${selfIntroLine}\n\n次の手続きが完了しGoogle Driveに格納いたしました。\n\n${folderBlocks}\n\n以上となります。\nどうぞよろしくお願いいたします。\n\n${deliveryMailSignature(assigneeName)}`;
+  const body = `${companyName}\n${greetingLines.join('\n')}\n\nお世話になっております。\n${selfIntroLine}\n\n次の手続きが完了しGoogle Driveに格納いたしました。\n\n${folderBlocks}\n\n以上となります。\nどうぞよろしくお願いいたします。\n\n${deliveryMailSignature(deliveryMailSignatureName(masters, caseData, currentUser))}`;
 
   function handleCreateDraft() {
     const ccParam = cc ? `&cc=${encodeURIComponent(cc)}` : '';
@@ -5058,6 +5069,9 @@ function MasterItemModal({title, item, onSave, onClose, showNo, tab, assignees, 
             const email = String(saved.email||'').trim();
             if(email!=='' && !/^[^\s@]+@[^\s@]+$/.test(email)){alert('メールアドレスの形式を確認してください（例：taro@saitoh-sr.com）。');return;}
             if(email==='') delete saved.email; else saved.email = email;
+            // 署名用フルネーム：空欄ならキー自体を持たせない
+            const fullName = String(saved.署名用フルネーム||'').trim();
+            if(fullName==='') delete saved.署名用フルネーム; else saved.署名用フルネーム = fullName;
             onSave(saved);
             return;
           }
@@ -5084,6 +5098,13 @@ function MasterItemModal({title, item, onSave, onClose, showNo, tab, assignees, 
               <label className="block text-sm font-semibold text-gray-600 mb-1">メールアドレス（ログインアカウント）</label>
               <input type="email" value={form.email||''} onChange={e=>set('email',e.target.value)} placeholder="例：taro@saitoh-sr.com" />
               <p className="text-xs text-gray-500 mt-1">納品メール下書きの「社会保険労務士齊藤事務所の〇〇でございます。」に、このアカウントでログインした人の名前が入ります。</p>
+            </div>
+          )}
+          {tab==='担当者' && (
+            <div className="mb-3">
+              <label className="block text-sm font-semibold text-gray-600 mb-1">署名用フルネーム（任意）</label>
+              <input value={form.署名用フルネーム||''} onChange={e=>set('署名用フルネーム',e.target.value)} placeholder="例：齊藤広幸" />
+              <p className="text-xs text-gray-500 mt-1">納品メールの署名「社会保険労務士齊藤事務所　〇〇」に使う名前です。空欄なら名称が入ります（挨拶文は常に名称）。</p>
             </div>
           )}
           {tab==='手続き' && (
