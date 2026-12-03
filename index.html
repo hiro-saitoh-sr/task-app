@@ -1616,9 +1616,10 @@ function CaseModal({caseData, onSave, onClose, masters, currentUser}) {
 /* ══════════════════════════════════════════
    納品メール下書き作成ポップアップ
 ══════════════════════════════════════════ */
-const DELIVERY_MAIL_SIGNATURE = `＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/
+// 署名：「社会保険労務士齊藤事務所」の後に全角スペース＋担当者名（挨拶文と同じ deliveryMailSenderName の結果。空なら事務所名のみ）
+const deliveryMailSignature = senderName => `＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/＿/
 
-社会保険労務士齊藤事務所
+社会保険労務士齊藤事務所${senderName ? '　' + senderName : ''}
 
 174-0072 東京都板橋区南常盤台1-22-7-402
 TEL：03-6325-1208
@@ -1708,7 +1709,7 @@ function DeliveryMailModal({caseData, masters, onClose, currentUser}) {
   const selfIntroLine = `社会保険労務士齊藤事務所${assigneeName ? 'の' + assigneeName : ''}でございます。`;
 
   const subject = '【お手続き完了のお知らせ】社会保険労務士齊藤事務所';
-  const body = `${companyName}\n${greetingLines.join('\n')}\n\nお世話になっております。\n${selfIntroLine}\n\n次の手続きが完了しGoogle Driveに格納いたしました。\n\n${folderBlocks}\n\n以上となります。\nどうぞよろしくお願いいたします。\n\n${DELIVERY_MAIL_SIGNATURE}`;
+  const body = `${companyName}\n${greetingLines.join('\n')}\n\nお世話になっております。\n${selfIntroLine}\n\n次の手続きが完了しGoogle Driveに格納いたしました。\n\n${folderBlocks}\n\n以上となります。\nどうぞよろしくお願いいたします。\n\n${deliveryMailSignature(assigneeName)}`;
 
   function handleCreateDraft() {
     const ccParam = cc ? `&cc=${encodeURIComponent(cc)}` : '';
