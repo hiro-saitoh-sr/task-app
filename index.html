@@ -1664,13 +1664,13 @@ function deliveryMailNames(masters, currentUser) {
 
 /* ── 納品フォルダのDrive検索（📧画面の「Driveから探す」ボタンを押したときだけ動く。自動では検索も登録もしない） ──
    ・Driveのファイル情報（名前・作成日時）だけを読む drive.metadata.readonly。ログイン（IDトークン）とは別に、ボタンを押したときだけGISのトークンを取得（メモリ上のみ、約1時間）
-   ・直近 DRIVE_SEARCH_DAYS 日に作成されたフォルダを取得し、名前に会社名のキーワードを含むものをアプリ側で絞り込む
+   ・直近 DRIVE_SEARCH_HOURS 時間に作成されたフォルダを取得（Drive格納と登録はほぼ同時のため。それより前のフォルダは手入力）し、名前に会社名のキーワードを含むものをアプリ側で絞り込む
      （Driveの name contains は語の先頭一致のため日本語の社名では漏れる）
    ・フォルダ名「日付_会社名_手続き名」の会社名部分が顧問先マスタの名称と一致（空白は無視）→ 一致、それ以外 → ⚠要確認（確認チェック後にだけ登録できる）
    ・登録したフォルダは案件／月変チェックの deliveryFolders: [{id, name}] に保存（登録がなければキーを持たない）
    ・まとめ納品：候補フォルダごとに、ひも付ける記録（同じ顧問先の手続き済・納品済の案件・年更算定・月変チェック）を選べる。
      最初にチェックが入るのは📧を開いた起点の記録だけ（他は自動で選ばない）。1つのフォルダを複数の記録へ同時に保存できる */
-const DRIVE_SEARCH_DAYS = 60;
+const DRIVE_SEARCH_HOURS = 2;
 const DRIVE_FOLDER_URL = id => `https://drive.google.com/drive/folders/${id}`;
 let driveTokenCache = null;
 function getDriveToken(hintEmail) {
@@ -1710,7 +1710,7 @@ function deliveryFolderCompanyMatches(folderName, companyName) {
   return !!p && normName(p.company) !== '' && normName(p.company) === normName(companyName);
 }
 async function searchDeliveryFolders(token, companyName) {
-  const since = new Date(Date.now() - DRIVE_SEARCH_DAYS * 86400000).toISOString();
+  const since = new Date(Date.now() - DRIVE_SEARCH_HOURS * 3600000).toISOString();
   const keyword = normName(driveSearchKeyword(companyName));
   const found = [];
   let pageToken = '';
@@ -1955,7 +1955,7 @@ function DeliveryMailModal({caseData, originKind, cases, checks, onLink, onUnlin
               className="text-sm px-3 py-1 bg-blue-50 text-blue-700 rounded hover:bg-blue-100 font-medium disabled:opacity-40">
               📁 Driveから探す
             </button>
-            <span className="text-xs text-gray-500">名前に「{driveSearchKeyword(companyName)}」を含む、直近{DRIVE_SEARCH_DAYS}日に作成されたフォルダ</span>
+            <span className="text-xs text-gray-500">名前に「{driveSearchKeyword(companyName)}」を含む、直近{DRIVE_SEARCH_HOURS}時間に作成されたフォルダ</span>
           </div>
           {driveState.status === 'loading' && <p className="text-sm text-gray-500">検索中…</p>}
           {driveState.status === 'error' && <p className="text-sm text-red-600">{driveState.error}（フォルダ名は下の欄に手で入力できます）</p>}
@@ -1973,7 +1973,7 @@ function DeliveryMailModal({caseData, originKind, cases, checks, onLink, onUnlin
                     : <span className="text-xs font-semibold px-2 py-0.5 rounded bg-yellow-100 text-yellow-800">⚠要確認</span>}
                   <span className="break-all">{f.name}</span>
                   <a href={DRIVE_FOLDER_URL(f.id)} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-600 underline">開く</a>
-                  <span className="text-xs text-gray-400">{f.createdTime ? new Date(f.createdTime).toLocaleDateString('ja-JP') + ' 作成' : ''}</span>
+                  <span className="text-xs text-gray-400">{f.createdTime ? new Date(f.createdTime).toLocaleString('ja-JP', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'}) + ' 作成' : ''}</span>
                 </div>
                 {!f.matches && (
                   <div className="text-xs text-yellow-800 mt-1">
