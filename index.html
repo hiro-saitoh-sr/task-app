@@ -1742,6 +1742,37 @@ function withDeliveryFolders(rec, list) {
 }
 const recordFolders = rec => (rec && Array.isArray(rec.deliveryFolders)) ? rec.deliveryFolders.filter(x => x && x.id) : [];
 const DELIVERY_LINK_STATUSES = ['手続き済', '納品済'];
+/* ひも付け候補の絞り込み（候補フォルダごと）
+   ・比較は空白を除き、敬称（様・さん・殿）を取り除いて行う
+   ・フォルダ名に対象者名がある（同じ顧問先の記録の対象者名が含まれる、または「様」等の敬称がある）→ 対象者名が一致する記録だけ
+     （対象者名はフルネーム、または空白区切りの姓（2文字以上）で照合）
+   ・対象者名がない（算定基礎届・年度更新など）→ 手続き名が一致する記録だけ（フォルダの手続き名部分と、どちらかがもう一方を含めば一致）
+   ・月変チェックは対象者名を持たないため、手続き名「月額変更届／月額変更／月変」で照合 */
+const normPerson = s => normName(s).replace(/(様|さん|殿)/g, '');
+function recordPersonKeys(rec) {
+  return String(rec.employeeName || '').split(/[、,，・\/／\n]/).map(x => x.trim()).filter(Boolean).flatMap(n => {
+    const keys = [normPerson(n)];
+    const parts = n.split(/[\s　]+/).filter(Boolean);
+    if (parts.length > 1) keys.push(normPerson(parts[0]));
+    return keys;
+  }).filter(k => k.length >= 2);
+}
+function recordProcedureKeys(kind, rec) {
+  if (kind === 'check') return ['月額変更届', '月額変更', '月変'];
+  const p = normPerson(rec.procedure);
+  return [p, p.replace(/届$/, '')].filter(k => k.length >= 2);
+}
+// candidates：[{kind, key, rec}]、companyRecords：同じ顧問先の全記録（対象者名の有無の判定用）
+function deliveryFolderLinkMatch(folderName, candidates, companyRecords) {
+  const parsed = parseDeliveryFolderName(folderName);
+  const rawRest = parsed ? parsed.procedure : (folderName || '');
+  const rest = normPerson(rawRest);
+  const nameIn = rec => recordPersonKeys(rec).some(k => rest.includes(k));
+  const hasName = /様|さん|殿/.test(rawRest) || companyRecords.some(nameIn);
+  if (hasName) return {mode: 'name', keys: candidates.filter(r => nameIn(r.rec)).map(r => r.key)};
+  const procIn = r => recordProcedureKeys(r.kind, r.rec).some(k => rest.includes(k) || (rest.length >= 2 && k.includes(rest)));
+  return {mode: 'procedure', keys: candidates.filter(procIn).map(r => r.key)};
+}
 // ひも付け先の記録を更新する関数を作る（3画面共通）。targets：[{kind:'case'|'check', id}]
 function makeDeliveryFolderUpdaters(setCases, setChecks) {
   const apply = (targets, fn) => {
@@ -1765,7 +1796,8 @@ function DeliveryMailModal({caseData, originKind, cases, checks, onLink, onUnlin
     const saved = recordFolders(caseData);
     return saved.length ? saved.map(x => ({name: x.name || '', note: '', driveId: x.id})) : [{name:'', note:''}];
   });
-  // ひも付け先の候補：同じ顧問先の、取消されていない手続き済・納品済の案件・年更算定・月変チェック（起点は常に含める）
+  // ひも付け先の候補の母集団：同じ顧問先の、取消されていない手続き済・納品済の案件・年更算定・月変チェック（起点は常に含める）。
+  // 画面にはフォルダごとに deliveryFolderLinkMatch で絞った記録だけを出す
   const linkCandidates = useMemo(() => {
     const ok = (x, kind) => (`${kind}:${x.id}` === originKey) || (x.customerName === caseData.customerName && !x.cancelled && DELIVERY_LINK_STATUSES.includes(x.status));
     const caseRows = (cases || []).filter(x => ok(x, 'case')).map(x => ({
@@ -1779,12 +1811,19 @@ function DeliveryMailModal({caseData, originKind, cases, checks, onLink, onUnlin
     const rows = [...caseRows, ...checkRows].map(r => ({...r, key: `${r.kind}:${r.id}`}));
     return [...rows.filter(r => r.key === originKey), ...rows.filter(r => r.key !== originKey)];
   }, [cases, checks, caseData.customerName, originKey]);
-  // フォルダごとの選択（未操作なら起点だけ）
+  // 同じ顧問先の全記録（状態を問わない）：フォルダ名に対象者名があるかの判定に使う
+  const companyRecords = useMemo(() => [...(cases || []), ...(checks || [])].filter(x => x.customerName === caseData.customerName), [cases, checks, caseData.customerName]);
+  // フォルダごとの一致する候補（名前一致 or 手続き名一致）と、「一致しない記録も表示する」の開閉
+  const matchFor = f => deliveryFolderLinkMatch(f.name, linkCandidates, companyRecords);
+  const [showAllFor, setShowAllFor] = useState({});
+  const visibleFor = f => { const m = matchFor(f).keys; return showAllFor[f.id] ? linkCandidates : linkCandidates.filter(r => m.includes(r.key)); };
+  // フォルダごとの選択（未操作なら、起点がそのフォルダに一致する場合だけ起点。ほかは自動で選ばない）
   const [linkSel, setLinkSel] = useState({});
-  const selFor = fid => linkSel[fid] || [originKey];
-  const toggleSel = (fid, key) => setLinkSel(m => {
-    const cur = m[fid] || [originKey];
-    return {...m, [fid]: cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key]};
+  const defaultSel = f => matchFor(f).keys.includes(originKey) ? [originKey] : [];
+  const selFor = f => linkSel[f.id] || defaultSel(f);
+  const toggleSel = (f, key) => setLinkSel(m => {
+    const cur = m[f.id] || defaultSel(f);
+    return {...m, [f.id]: cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key]};
   });
   const [driveState, setDriveState] = useState({status: 'idle', results: [], error: ''});
   const [confirmed, setConfirmed] = useState({});
@@ -1822,7 +1861,7 @@ function DeliveryMailModal({caseData, originKind, cases, checks, onLink, onUnlin
   };
   // 「このフォルダで登録」：チェックした記録すべてに保存し、メールのフォルダ名欄にも追加する（スタッフが押したときだけ）
   const linkedTo = f => linkCandidates.filter(r => recordFolders(r.rec).some(x => x.id === f.id)).map(r => r.key);
-  const pendingTargets = f => { const linked = linkedTo(f); return selFor(f.id).filter(k => !linked.includes(k) && linkCandidates.some(r => r.key === k)); };
+  const pendingTargets = f => { const linked = linkedTo(f); const vis = visibleFor(f); return selFor(f).filter(k => !linked.includes(k) && vis.some(r => r.key === k)); };
   const registerFolder = f => {
     const targets = pendingTargets(f);
     if (targets.length === 0) return;
@@ -1946,16 +1985,24 @@ function DeliveryMailModal({caseData, originKind, cases, checks, onLink, onUnlin
                   </div>
                 )}
                 <div className="text-xs text-gray-600 mt-1 ml-2" data-link-list={f.id}>
-                  <div className="text-gray-500">このフォルダをひも付ける記録：</div>
-                  {linkCandidates.map(r => {
+                  <div className="text-gray-500">このフォルダをひも付ける記録（{matchFor(f).mode === 'name' ? 'フォルダ名の対象者名と一致' : 'フォルダ名の手続き名と一致'}）：</div>
+                  {visibleFor(f).length === 0 && <div className="text-gray-400">一致する記録がありません。</div>}
+                  {visibleFor(f).map(r => {
                     const isLinked = linked.includes(r.key);
+                    const unmatched = !matchFor(f).keys.includes(r.key);
                     return (
                       <label key={r.key} className="flex items-center gap-1 cursor-pointer" style={{opacity: isLinked ? 0.7 : 1}}>
-                        <input type="checkbox" style={{width:'auto'}} disabled={isLinked} checked={isLinked || selFor(f.id).includes(r.key)} onChange={()=>toggleSel(f.id, r.key)} />
-                        <span>{r.label}　{r.rec.status}{r.key === originKey ? '（この📧の記録）' : ''}{isLinked ? '　登録済み' : ''}</span>
+                        <input type="checkbox" style={{width:'auto'}} disabled={isLinked} checked={isLinked || selFor(f).includes(r.key)} onChange={()=>toggleSel(f, r.key)} />
+                        <span>{r.label}　{r.rec.status}{r.key === originKey ? '（この📧の記録）' : ''}{unmatched ? '　※一致しない記録' : ''}{isLinked ? '　登録済み' : ''}</span>
                       </label>
                     );
                   })}
+                  {linkCandidates.length > matchFor(f).keys.length && (
+                    <button type="button" className="text-xs text-blue-600 underline mt-0.5" data-show-all={f.id}
+                      onClick={()=>setShowAllFor(m=>({...m,[f.id]:!m[f.id]}))}>
+                      {showAllFor[f.id] ? '一致する記録だけ表示する' : `一致しない記録も表示する（${linkCandidates.length - matchFor(f).keys.length}件）`}
+                    </button>
+                  )}
                 </div>
                 <div className="mt-1">
                   <button type="button" onClick={()=>registerFolder(f)} disabled={!canRegister}
