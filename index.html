@@ -1063,22 +1063,21 @@ function StatusBadge({status}) {
 
 // 編集画面「ステータスごとの記録」（読み取り専用）。依頼受付〜現在のステータスまでの段階の記録だけを「担当者　ステータス　日付」で並べる
 //   （現在より先の段階の記録はデータとして残すが表示しない）
-//   依頼受付：受付時の担当者欄（assignee）と手続き予定日（記録がなければ依頼受付中の対象年月）
+//   依頼受付：受付時の担当者欄（assignee）と受付日（receivedDate＝新規登録した日）。手続き予定日・対象年月は使わない
+//     （受付日を持たない月変チェックでは依頼受付の行は出ない）
 //   手続き済・納品済：実施者／納品者と年月日、請求済：請求処理者と年月
-// recordOnly（月変チェック・年更算定）：依頼受付の行（手続き予定日）は持たないため出さず、手続き済・納品済・請求済の記録だけを並べる
-function caseStatusRecordLines(c, recordOnly) {
+function caseStatusRecordLines(c) {
   const lines = [];
   const status = c.status || '依頼受付';
-  const planned = recordOnly ? null : c.plannedMonth ? {month: c.plannedMonth, day: c.plannedDay}
-    : (isPlannedStatus(status) && c.targetMonth ? {month: c.targetMonth, day: c.targetDay} : null);
-  if (planned) lines.push({by: c.assignee || '', status: '依頼受付', date: formatTargetYMD(planned.month, planned.day)});
+  const received = parseDate(c.receivedDate || '');
+  if (received) lines.push({by: c.assignee || '', status: '依頼受付', date: `${received.getFullYear()}年${received.getMonth()+1}月${received.getDate()}日`});
   Object.entries(CASE_STATUS_RECORDS).forEach(([st, r]) => {
     if (c[r.month] && caseStageIndex(st) <= caseStageIndex(status)) lines.push({by: c[r.by] || '', status: st, date: formatTargetYMD(c[r.month], r.day ? c[r.day] : null)});
   });
   return lines;
 }
-function CaseStatusRecordList({caseData, recordOnly}) {
-  const lines = caseStatusRecordLines(caseData, recordOnly);
+function CaseStatusRecordList({caseData}) {
+  const lines = caseStatusRecordLines(caseData);
   return (
     <div className="mb-6 border border-gray-200 rounded-lg p-3 bg-gray-50">
       <div className="text-sm font-semibold text-gray-600 mb-1">ステータスごとの記録</div>
@@ -3033,7 +3032,7 @@ function MonthlyCheckModal({item, onSave, onClose, masters, currentUser}) {
               <input type="number" value={form.manualBillingAmount||''} onChange={e=>set('manualBillingAmount',e.target.value)} placeholder="空白で自動計算（2500＋人数×200）" min="0" style={{MozAppearance:'textfield'}} />
             </div>
           )}
-          {item && <CaseStatusRecordList caseData={form} recordOnly />}
+          {item && <CaseStatusRecordList caseData={form} />}
           <div className="flex gap-3 justify-end">
             <button type="button" className="btn btn-secondary" onClick={onClose}>キャンセル</button>
             <button type="submit" className="btn btn-primary">{item?'保存する':'追加する'}</button>
@@ -3352,7 +3351,7 @@ function AnnualEditModal({caseData, onSave, onClose, masters, currentUser}) {
             <textarea value={form.memo} onChange={e => set('memo', e.target.value)} rows={2} placeholder="備考・詳細" />
           </div>
 
-          <CaseStatusRecordList caseData={recordPreview} recordOnly />
+          <CaseStatusRecordList caseData={{...recordPreview, receivedDate: form.receivedDate}} />
 
           <div className="flex gap-3 justify-end">
             <button type="button" className="btn btn-secondary" onClick={onClose}>キャンセル</button>
