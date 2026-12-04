@@ -1667,7 +1667,9 @@ function deliveryMailNames(masters, currentUser) {
    ・直近 DRIVE_SEARCH_DAYS 日に作成されたフォルダを取得し、名前に会社名のキーワードを含むものをアプリ側で絞り込む
      （Driveの name contains は語の先頭一致のため日本語の社名では漏れる）
    ・フォルダ名「日付_会社名_手続き名」の会社名部分が顧問先マスタの名称と一致（空白は無視）→ 一致、それ以外 → ⚠要確認（確認チェック後にだけ登録できる）
-   ・登録したフォルダは案件／月変チェックの deliveryFolders: [{id, name}] に保存（登録がなければキーを持たない） */
+   ・登録したフォルダは案件／月変チェックの deliveryFolders: [{id, name}] に保存（登録がなければキーを持たない）
+   ・まとめ納品：候補フォルダごとに、ひも付ける記録（同じ顧問先の手続き済・納品済の案件・年更算定・月変チェック）を選べる。
+     最初にチェックが入るのは📧を開いた起点の記録だけ（他は自動で選ばない）。1つのフォルダを複数の記録へ同時に保存できる */
 const DRIVE_SEARCH_DAYS = 60;
 const DRIVE_FOLDER_URL = id => `https://drive.google.com/drive/folders/${id}`;
 let driveTokenCache = null;
@@ -1738,15 +1740,52 @@ function withDeliveryFolders(rec, list) {
   if (list && list.length) next.deliveryFolders = list; else delete next.deliveryFolders;
   return next;
 }
+const recordFolders = rec => (rec && Array.isArray(rec.deliveryFolders)) ? rec.deliveryFolders.filter(x => x && x.id) : [];
+const DELIVERY_LINK_STATUSES = ['手続き済', '納品済'];
+// ひも付け先の記録を更新する関数を作る（3画面共通）。targets：[{kind:'case'|'check', id}]
+function makeDeliveryFolderUpdaters(setCases, setChecks) {
+  const apply = (targets, fn) => {
+    const caseIds  = new Set(targets.filter(t => t.kind === 'case').map(t => t.id));
+    const checkIds = new Set(targets.filter(t => t.kind === 'check').map(t => t.id));
+    if (caseIds.size)  setCases(p  => p.map(x => caseIds.has(x.id)  ? withDeliveryFolders(x, fn(recordFolders(x))) : x));
+    if (checkIds.size) setChecks(p => p.map(x => checkIds.has(x.id) ? withDeliveryFolders(x, fn(recordFolders(x))) : x));
+  };
+  return {
+    onLink:   (targets, folder) => apply(targets, list => list.some(x => x.id === folder.id) ? list : [...list, {id: folder.id, name: folder.name}]),
+    onUnlink: (target, folderId) => apply([target], list => list.filter(x => x.id !== folderId)),
+  };
+}
 
-function DeliveryMailModal({caseData, masters, onClose, currentUser, onFoldersChange}) {
+function DeliveryMailModal({caseData, originKind, cases, checks, onLink, onUnlink, masters, onClose, currentUser}) {
+  // 起点の記録（📧を開いた行）。保存状態は常に最新の cases／checks から読む
+  const originKey = `${originKind}:${caseData.id}`;
+  const originLive = (originKind === 'check' ? (checks || []) : (cases || [])).find(x => x.id === caseData.id) || caseData;
+  const registered = recordFolders(originLive);
   const [folders, setFolders] = useState(() => {
-    const saved = Array.isArray(caseData.deliveryFolders) ? caseData.deliveryFolders.filter(x => x && x.id) : [];
+    const saved = recordFolders(caseData);
     return saved.length ? saved.map(x => ({name: x.name || '', note: '', driveId: x.id})) : [{name:'', note:''}];
   });
-  // Driveに登録済みのフォルダ（案件に保存する分）。フォルダ名欄の行（driveId付き）と対応
-  const [registered, setRegistered] = useState(() => Array.isArray(caseData.deliveryFolders) ? caseData.deliveryFolders.filter(x => x && x.id) : []);
-  const saveRegistered = list => { setRegistered(list); if (onFoldersChange) onFoldersChange(list); };
+  // ひも付け先の候補：同じ顧問先の、取消されていない手続き済・納品済の案件・年更算定・月変チェック（起点は常に含める）
+  const linkCandidates = useMemo(() => {
+    const ok = (x, kind) => (`${kind}:${x.id}` === originKey) || (x.customerName === caseData.customerName && !x.cancelled && DELIVERY_LINK_STATUSES.includes(x.status));
+    const caseRows = (cases || []).filter(x => ok(x, 'case')).map(x => ({
+      kind: 'case', id: x.id, rec: x,
+      label: x.isAnnualOnly ? `【年更・算定】${x.procedure || ''}${x.annualTargetYear ? '（' + x.annualTargetYear + '年度）' : ''}`
+                            : `【案件】${x.procedure || ''}${x.employeeName ? '　' + x.employeeName : ''}`,
+    }));
+    const checkRows = (checks || []).filter(x => ok(x, 'check')).map(x => ({
+      kind: 'check', id: x.id, rec: x, label: `【月変】${x.revisionMonth ? x.revisionMonth + '改定' : '月額変更届'}${x.count ? '　' + x.count + '名' : ''}`,
+    }));
+    const rows = [...caseRows, ...checkRows].map(r => ({...r, key: `${r.kind}:${r.id}`}));
+    return [...rows.filter(r => r.key === originKey), ...rows.filter(r => r.key !== originKey)];
+  }, [cases, checks, caseData.customerName, originKey]);
+  // フォルダごとの選択（未操作なら起点だけ）
+  const [linkSel, setLinkSel] = useState({});
+  const selFor = fid => linkSel[fid] || [originKey];
+  const toggleSel = (fid, key) => setLinkSel(m => {
+    const cur = m[fid] || [originKey];
+    return {...m, [fid]: cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key]};
+  });
   const [driveState, setDriveState] = useState({status: 'idle', results: [], error: ''});
   const [confirmed, setConfirmed] = useState({});
   const master = (masters.customers||[]).find(m => m.name === caseData.customerName) || null;
@@ -1764,10 +1803,11 @@ function DeliveryMailModal({caseData, masters, onClose, currentUser, onFoldersCh
 
   const updateFolder = (idx, field, value) => setFolders(f => f.map((x,i)=>i===idx?{...x,[field]:value}:x));
   const addFolder    = () => setFolders(f => [...f, {name:'', note:''}]);
+  // 登録済みの行を削除すると、起点の記録からも外す（ほかの記録のひも付けはそのまま）
   const removeFolder = idx => {
     const row = folders[idx];
     setFolders(f => f.filter((_,i)=>i!==idx));
-    if (row && row.driveId) saveRegistered(registered.filter(x => x.id !== row.driveId));
+    if (row && row.driveId && registered.some(x => x.id === row.driveId)) onUnlink({kind: originKind, id: caseData.id}, row.driveId);
   };
   const handleDriveSearch = async () => {
     setDriveState({status: 'loading', results: [], error: ''});
@@ -1780,14 +1820,19 @@ function DeliveryMailModal({caseData, masters, onClose, currentUser, onFoldersCh
       setDriveState({status: 'error', results: [], error: e.message || String(e)});
     }
   };
-  // 「このフォルダで登録」：フォルダ名欄に追加し、案件にも保存する（スタッフが押したときだけ）
+  // 「このフォルダで登録」：チェックした記録すべてに保存し、メールのフォルダ名欄にも追加する（スタッフが押したときだけ）
+  const linkedTo = f => linkCandidates.filter(r => recordFolders(r.rec).some(x => x.id === f.id)).map(r => r.key);
+  const pendingTargets = f => { const linked = linkedTo(f); return selFor(f.id).filter(k => !linked.includes(k) && linkCandidates.some(r => r.key === k)); };
   const registerFolder = f => {
-    if (registered.some(x => x.id === f.id)) return;
+    const targets = pendingTargets(f);
+    if (targets.length === 0) return;
+    onLink(targets.map(k => { const r = linkCandidates.find(x => x.key === k); return {kind: r.kind, id: r.id}; }), {id: f.id, name: f.name});
     setFolders(cur => {
+      if (cur.some(x => x.driveId === f.id)) return cur;
       const kept = cur.filter(x => x.name.trim() !== '' || x.note.trim() !== '');
       return [...kept, {name: f.name, note: '', driveId: f.id}];
     });
-    saveRegistered([...registered, {id: f.id, name: f.name}]);
+    setLinkSel(m => ({...m, [f.id]: []}));
   };
   // 一括貼り付け：改行区切りのテキストをフォルダ名の配列にする。空行は除外し、先頭の「・」は取り除く
   const [bulkText, setBulkText] = useState('');
@@ -1877,8 +1922,10 @@ function DeliveryMailModal({caseData, masters, onClose, currentUser, onFoldersCh
           {driveState.status === 'error' && <p className="text-sm text-red-600">{driveState.error}（フォルダ名は下の欄に手で入力できます）</p>}
           {driveState.status === 'done' && driveState.results.length === 0 && <p className="text-sm text-gray-500">見つかりませんでした。</p>}
           {driveState.status === 'done' && driveState.results.map(f => {
-            const done = registered.some(x => x.id === f.id);
+            const linked = linkedTo(f);
+            const pending = pendingTargets(f);
             const p = parseDeliveryFolderName(f.name);
+            const canRegister = pending.length > 0 && (f.matches || confirmed[f.id]);
             return (
               <div key={f.id} className="py-2" style={{borderTop:'1px solid #e5e7eb'}}>
                 <div className="flex items-center gap-2 flex-wrap text-sm">
@@ -1889,7 +1936,7 @@ function DeliveryMailModal({caseData, masters, onClose, currentUser, onFoldersCh
                   <a href={DRIVE_FOLDER_URL(f.id)} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-600 underline">開く</a>
                   <span className="text-xs text-gray-400">{f.createdTime ? new Date(f.createdTime).toLocaleDateString('ja-JP') + ' 作成' : ''}</span>
                 </div>
-                {!f.matches && !done && (
+                {!f.matches && (
                   <div className="text-xs text-yellow-800 mt-1">
                     {p ? `フォルダ名の会社名「${p.company}」が顧問先マスタの「${companyName}」と一致しません。` : 'フォルダ名が「日付_会社名_手続き名」の形式ではありません。'}
                     <label className="ml-2 inline-flex items-center gap-1 cursor-pointer">
@@ -1898,13 +1945,23 @@ function DeliveryMailModal({caseData, masters, onClose, currentUser, onFoldersCh
                     </label>
                   </div>
                 )}
+                <div className="text-xs text-gray-600 mt-1 ml-2" data-link-list={f.id}>
+                  <div className="text-gray-500">このフォルダをひも付ける記録：</div>
+                  {linkCandidates.map(r => {
+                    const isLinked = linked.includes(r.key);
+                    return (
+                      <label key={r.key} className="flex items-center gap-1 cursor-pointer" style={{opacity: isLinked ? 0.7 : 1}}>
+                        <input type="checkbox" style={{width:'auto'}} disabled={isLinked} checked={isLinked || selFor(f.id).includes(r.key)} onChange={()=>toggleSel(f.id, r.key)} />
+                        <span>{r.label}　{r.rec.status}{r.key === originKey ? '（この📧の記録）' : ''}{isLinked ? '　登録済み' : ''}</span>
+                      </label>
+                    );
+                  })}
+                </div>
                 <div className="mt-1">
-                  {done
-                    ? <span className="text-xs text-gray-500">登録済み</span>
-                    : <button type="button" onClick={()=>registerFolder(f)} disabled={!f.matches && !confirmed[f.id]}
-                        className="text-xs px-2 py-1 bg-blue-600 text-white rounded hover:bg-blue-700 font-medium disabled:opacity-40">
-                        このフォルダで登録
-                      </button>}
+                  <button type="button" onClick={()=>registerFolder(f)} disabled={!canRegister}
+                    className="text-xs px-2 py-1 bg-blue-600 text-white rounded hover:bg-blue-700 font-medium disabled:opacity-40">
+                    このフォルダで登録{pending.length > 1 ? `（${pending.length}件）` : ''}
+                  </button>
                 </div>
               </div>
             );
@@ -1952,7 +2009,7 @@ function DeliveryMailModal({caseData, masters, onClose, currentUser, onFoldersCh
 /* ══════════════════════════════════════════
    CASE LIST SCREEN
 ══════════════════════════════════════════ */
-function CaseListScreen({cases, setCases, masters, currentUser, checks, payrolls}) {
+function CaseListScreen({cases, setCases, masters, currentUser, checks, setChecks, payrolls}) {
   const [activeTab, setActiveTab] = useState('全件');
   const [search, setSearch]       = useState('');
   const [filter, setFilter]       = useState({customerName:'',assignee:'',targetMonth:'',status:'',procedure:''});
@@ -2372,7 +2429,7 @@ function CaseListScreen({cases, setCases, masters, currentUser, checks, payrolls
               onConfirm={()=>{setCases(p=>p.map(c=>c.id===cancelCase.id?{...c,cancelled:true}:c));setCancelCase(null);}}
               onClose={()=>setCancelCase(null)} />
       )}
-      {mailPopupCase && <DeliveryMailModal caseData={mailPopupCase} masters={masters} currentUser={currentUser} onClose={()=>setMailPopupCase(null)} onFoldersChange={list=>setCases(p=>p.map(x=>x.id===mailPopupCase.id?withDeliveryFolders(x,list):x))} />}
+      {mailPopupCase && <DeliveryMailModal caseData={mailPopupCase} originKind="case" cases={cases} checks={checks} {...makeDeliveryFolderUpdaters(setCases, setChecks)} masters={masters} currentUser={currentUser} onClose={()=>setMailPopupCase(null)} />}
       {showCarryOver && (
         <div className="modal-overlay">
           <div className="modal-box" style={{width:'720px', maxHeight:'85vh', display:'flex', flexDirection:'column'}}>
@@ -3536,7 +3593,7 @@ function AnnualEditModal({caseData, onSave, onClose, masters, currentUser}) {
   );
 }
 
-function AnnualUpdateScreen({cases, setCases, masters, currentUser}) {
+function AnnualUpdateScreen({cases, setCases, checks, setChecks, masters, currentUser}) {
   const isHiro = currentUser?.email === 'hiro@saitoh-sr.com';
   const [showBulkModal, setShowBulkModal] = useState(false);
   const [editingCountId, setEditingCountId] = useState(null);
@@ -3879,7 +3936,7 @@ function AnnualUpdateScreen({cases, setCases, masters, currentUser}) {
               onConfirm={()=>{setCases(p=>p.map(c=>c.id===cancelCase.id?{...c,cancelled:true}:c));setCancelCase(null);}}
               onClose={()=>setCancelCase(null)} />
       )}
-      {mailPopupCase && <DeliveryMailModal caseData={mailPopupCase} masters={masters} currentUser={currentUser} onClose={()=>setMailPopupCase(null)} onFoldersChange={list=>setCases(p=>p.map(x=>x.id===mailPopupCase.id?withDeliveryFolders(x,list):x))} />}
+      {mailPopupCase && <DeliveryMailModal caseData={mailPopupCase} originKind="case" cases={cases} checks={checks} {...makeDeliveryFolderUpdaters(setCases, setChecks)} masters={masters} currentUser={currentUser} onClose={()=>setMailPopupCase(null)} />}
     </div>
   );
 }
@@ -3995,7 +4052,7 @@ function CopyFromCasesModal({cases, checks, onCopy, onClose}) {
   );
 }
 
-function MonthlyCheckScreen({checks, setChecks, masters, cases, currentUser}) {
+function MonthlyCheckScreen({checks, setChecks, masters, cases, setCases, currentUser}) {
   const isHiro = currentUser?.email === 'hiro@saitoh-sr.com';
   const [showModal, setShowModal]         = useState(false);
   const [editItem, setEditItem]           = useState(null);
@@ -4166,7 +4223,7 @@ function MonthlyCheckScreen({checks, setChecks, masters, cases, currentUser}) {
         )}
       </div>
       {showModal && <MonthlyCheckModal item={editItem} onSave={handleSave} onClose={()=>{setShowModal(false);setEditItem(null);}} masters={masters} currentUser={currentUser} />}
-      {mailPopupCase && <DeliveryMailModal caseData={mailPopupCase} masters={masters} currentUser={currentUser} onClose={()=>setMailPopupCase(null)} onFoldersChange={list=>setChecks(p=>p.map(x=>x.id===mailPopupCase.id?withDeliveryFolders(x,list):x))} />}
+      {mailPopupCase && <DeliveryMailModal caseData={mailPopupCase} originKind="check" cases={cases} checks={checks} {...makeDeliveryFolderUpdaters(setCases, setChecks)} masters={masters} currentUser={currentUser} onClose={()=>setMailPopupCase(null)} />}
       {cancelItem && (
         cancelItem.cancelled
           ? <ConfirmModal
@@ -6345,10 +6402,10 @@ function App() {
       </header>
 
       <div className="px-2 py-4">
-        {screen==='案件管理'            && <CaseListScreen cases={cases} setCases={setCases} masters={masters} currentUser={currentUser} checks={checks} payrolls={payrolls} />}
+        {screen==='案件管理'            && <CaseListScreen cases={cases} setCases={setCases} masters={masters} currentUser={currentUser} checks={checks} setChecks={setChecks} payrolls={payrolls} />}
         {screen==='請求集計'            && <BillingSummaryScreen cases={cases} masters={masters} payrolls={payrolls} payrollRates={payrollRates} setPayrollRates={setPayrollRates} billingSnapshots={billingSnapshots} setBillingSnapshots={setBillingSnapshots} currentUser={currentUser} checks={checks} />}
-        {screen==='月変チェック'        && <MonthlyCheckScreen checks={checks} setChecks={setChecks} masters={masters} cases={cases} currentUser={currentUser} />}
-        {screen==='年更・算定案件管理'  && <AnnualUpdateScreen cases={cases} setCases={setCases} masters={masters} currentUser={currentUser} />}
+        {screen==='月変チェック'        && <MonthlyCheckScreen checks={checks} setChecks={setChecks} masters={masters} cases={cases} setCases={setCases} currentUser={currentUser} />}
+        {screen==='年更・算定案件管理'  && <AnnualUpdateScreen cases={cases} setCases={setCases} checks={checks} setChecks={setChecks} masters={masters} currentUser={currentUser} />}
         {screen==='給与計算スケジュール'&& <PayrollScheduleScreen payrolls={payrolls} setPayrolls={setPayrolls} masters={masters} setMasters={setMasters} cases={cases} checks={checks} currentUser={currentUser} />}
         {screen==='マスタ管理'          && <MasterScreen masters={masters} setMasters={setMasters} />}
       </div>
