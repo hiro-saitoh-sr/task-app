@@ -1672,9 +1672,20 @@ function deliveryMailNames(masters, currentUser) {
      最初にチェックが入るのは📧を開いた起点の記録だけ（他は自動で選ばない）。1つのフォルダを複数の記録へ同時に保存できる */
 const DRIVE_SEARCH_HOURS = 2;
 const DRIVE_FOLDER_URL = id => `https://drive.google.com/drive/folders/${id}`;
+/* Driveのトークン（有効期限 約1時間）はこのブラウザに期限まで保存し、再読み込みや別タブでも使い回す。
+   ログイン中のメールと一致するときだけ使う。期限切れ・401・ログアウトで捨てる。
+   期限切れ後は prompt:'' で再取得（2回目以降は同意画面を出さず、小さな画面が一瞬開いて自動で閉じる） */
+const DRIVE_TOKEN_KEY = 'taskapp_drive_token';
 let driveTokenCache = null;
+function clearDriveToken() {
+  driveTokenCache = null;
+  try { localStorage.removeItem(DRIVE_TOKEN_KEY); } catch (e) {}
+}
 function getDriveToken(hintEmail) {
-  if (driveTokenCache && driveTokenCache.expiresAt > Date.now() + 60000) return Promise.resolve(driveTokenCache.token);
+  const email = hintEmail || '';
+  if (!driveTokenCache) { try { driveTokenCache = JSON.parse(localStorage.getItem(DRIVE_TOKEN_KEY) || 'null'); } catch (e) {} }
+  if (driveTokenCache && driveTokenCache.email === email && driveTokenCache.expiresAt > Date.now() + 60000) return Promise.resolve(driveTokenCache.token);
+  clearDriveToken();
   return new Promise((resolve, reject) => {
     if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
       reject(new Error('Googleの認証機能を読み込めませんでした。ページを再読み込みしてください。')); return;
@@ -1684,13 +1695,14 @@ function getDriveToken(hintEmail) {
       scope: 'https://www.googleapis.com/auth/drive.metadata.readonly',
       callback: resp => {
         if (resp.error) { reject(new Error(`Google Driveへのアクセスが許可されませんでした（${resp.error}）`)); return; }
-        driveTokenCache = {token: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000};
+        driveTokenCache = {email, token: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000};
+        try { localStorage.setItem(DRIVE_TOKEN_KEY, JSON.stringify(driveTokenCache)); } catch (e) {}
         resolve(resp.access_token);
       },
       error_callback: err => reject(new Error(`Google Driveの許可画面が閉じられました（${(err && err.type) || 'error'}）`)),
     };
     if (hintEmail) opts.hint = hintEmail;
-    window.google.accounts.oauth2.initTokenClient(opts).requestAccessToken();
+    window.google.accounts.oauth2.initTokenClient(opts).requestAccessToken({prompt: ''});
   });
 }
 const CORP_WORDS_RE = /(株式会社|有限会社|合同会社|合資会社|合名会社|一般社団法人|一般財団法人|公益社団法人|公益財団法人|社会福祉法人|医療法人社団|医療法人財団|医療法人|特定非営利活動法人|NPO法人|学校法人|宗教法人|（株）|\(株\)|㈱|（有）|\(有\)|㈲)/g;
@@ -1723,7 +1735,7 @@ async function searchDeliveryFolders(token, companyName) {
     if (pageToken) params.set('pageToken', pageToken);
     const res = await fetch('https://www.googleapis.com/drive/v3/files?' + params, {headers: {Authorization: 'Bearer ' + token}});
     if (!res.ok) {
-      if (res.status === 401) driveTokenCache = null;
+      if (res.status === 401) clearDriveToken();
       let msg = ''; try { msg = (await res.json()).error.message; } catch (e) {}
       throw new Error(`Google Driveの検索に失敗しました（${res.status}${msg ? '：' + msg : ''}）`);
     }
@@ -6376,6 +6388,7 @@ function App() {
     setCurrentUser(null);
     setSyncStatus('init');
     fbAuth.signOut().catch(() => {});
+    clearDriveToken();
     if (window.google) window.google.accounts.id.disableAutoSelect();
   }
 
