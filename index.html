@@ -2943,8 +2943,18 @@ function BillingSummaryScreen({cases, masters, payrolls, payrollRates, setPayrol
 ══════════════════════════════════════════ */
 function MonthlyCheckModal({item, onSave, onClose, masters, currentUser}) {
   const isHiro = currentUser?.email === 'hiro@saitoh-sr.com';
-  const blank = {no:'',customerName:'',checker:'',procedureBy:'',count:'',assignee:'',memo:'',targetMonth:'',manualBillingAmount:'',status:'依頼受付',salaryMonth:'',revisionMonth:''};
-  const [form, setForm] = useState(item?{...item}:blank);
+  // 受付日：入力欄は YYYY-MM-DD（type=date）、保存時に YYYY/MM/DD（案件管理・年更算定と同じ形式）。新規は今日の日付を初期値にして必須。
+  // 受付日のない既存データは空欄のまま保存でき、キーも増やさない（依頼受付の記録は出ない）
+  const toInputDate = str => { const d = parseDate(str || ''); return d ? `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` : ''; };
+  const blank = {no:'',customerName:'',checker:'',procedureBy:'',count:'',assignee:'',memo:'',targetMonth:'',manualBillingAmount:'',status:'依頼受付',salaryMonth:'',revisionMonth:'',receivedDate:(()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;})()};
+  const [form, setForm] = useState(item?{...item, receivedDate: toInputDate(item.receivedDate)}:blank);
+  const handleCheckSubmit = e => {
+    e.preventDefault();
+    if (!item && !form.receivedDate) { alert('受付日を入力してください'); return; }
+    const saved = {...form};
+    setKey(saved, 'receivedDate', form.receivedDate ? formatDate(form.receivedDate) : '');
+    onSave(saved);
+  };
   const set=(k,v)=>setForm(f=>({...f,[k]:v}));
   const [checkCustOther, setCheckCustOther] = useState(
     !!item && !!item.customerName && !masters.customers.some(c=>c.name===item.customerName)
@@ -2958,9 +2968,13 @@ function MonthlyCheckModal({item, onSave, onClose, masters, currentUser}) {
     <div className="modal-overlay">
       <div className="modal-box">
         <h2 className="text-xl font-bold mb-6">{item?'編集':'新規追加'} — 月額変更届チェック</h2>
-        <form onSubmit={e=>{e.preventDefault();onSave(form);}}>
-          <div className="grid grid-cols-2 gap-4 mb-4">
+        <form onSubmit={handleCheckSubmit}>
+          <div className="grid grid-cols-3 gap-4 mb-4">
             <div><label className="block text-sm font-semibold text-gray-600 mb-1">No</label><input value={form.no} onChange={e=>set('no',e.target.value)} /></div>
+            <div>
+              <label className="block text-sm font-semibold text-gray-600 mb-1">受付日{!item && <span className="text-red-500"> *</span>}</label>
+              <input type="date" value={form.receivedDate||''} onChange={e=>set('receivedDate',e.target.value)} />
+            </div>
             <div>
               <label className="block text-sm font-semibold text-gray-600 mb-1">対象年月</label>
               <YearMonthPicker value={form.targetMonth} onChange={v=>set('targetMonth',v)} />
