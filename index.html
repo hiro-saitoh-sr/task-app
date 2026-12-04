@@ -975,7 +975,7 @@ function toYearMonth(str) {
   return str;
 }
 // 対象年月の表示：日が入っていれば「2026年7月3日」、なければ「2026年7月」
-/* ── ステータスごとの記録（案件管理のみ。月変チェック・年更算定・一括請求済では使わない） ──
+/* ── ステータスごとの記録（案件管理。月変チェック・年更算定は記録のみで対象年月は変えない＝applyRecordOnlyStatusChange。一括請求済では使わない） ──
    真の記録（手続き予定日は自動では上書きしない。手続き済・納品済・請求済は前の段階から進めるたびに上書き）：
      手続き予定日 plannedMonth/plannedDay（依頼待ち・依頼受付で手入力）
      手続き実施日 doneMonth/doneDay + 実施者 doneBy（手続き済になった瞬間）
@@ -1011,17 +1011,28 @@ function applyCaseStatusChange(c, newStatus, staffName) {
     next.plannedMonth = c.targetMonth;
     setKey(next, 'plannedDay', c.targetDay);
   }
-  // 手続き済・納品済・請求済に進めた（前の段階から到達した）ときは、毎回その日付・ログイン中の担当者で上書きする。
-  // 後ろの段階から戻したときは上書きしない（戻した段階の記録をそのまま表示）。手続き予定日は自動では変えない
+  stampStatusRecord(next, c.status, newStatus, staffName);
+  const d = caseRecordDate(next, newStatus);
+  if (d) setDisplayDate(next, d);
+  return next;
+}
+// 手続き済・納品済・請求済に進めた（前の段階から到達した）ときは、毎回その日付・ログイン中の担当者で上書きする。
+// 後ろの段階から戻したときは上書きしない（戻した段階の記録をそのまま表示）。手続き予定日は自動では変えない
+function stampStatusRecord(next, oldStatus, newStatus, staffName) {
   const r = CASE_STATUS_RECORDS[newStatus];
-  if (r && caseStageIndex(newStatus) > caseStageIndex(c.status)) {
+  if (r && caseStageIndex(newStatus) > caseStageIndex(oldStatus)) {
     const now = new Date();
     next[r.month] = `${now.getFullYear()}年${now.getMonth()+1}月`;
     if (r.day) next[r.day] = now.getDate();
     setKey(next, r.by, staffName);
   }
-  const d = caseRecordDate(next, newStatus);
-  if (d) setDisplayDate(next, d);
+}
+// 月変チェック・年更算定のステータス変更：記録（done*・delivered*・billed*）だけを残し、
+// 対象年月（targetMonth/targetDay）と手続き予定日（planned*）は一切変えない。ステータス未設定は依頼受付扱い
+function applyRecordOnlyStatusChange(c, newStatus, staffName) {
+  const oldStatus = (c && c.status) || '依頼受付';
+  const next = {...c, status: newStatus};
+  if (oldStatus !== newStatus) stampStatusRecord(next, oldStatus, newStatus, staffName);
   return next;
 }
 
@@ -1054,18 +1065,20 @@ function StatusBadge({status}) {
 //   （現在より先の段階の記録はデータとして残すが表示しない）
 //   依頼受付：受付時の担当者欄（assignee）と手続き予定日（記録がなければ依頼受付中の対象年月）
 //   手続き済・納品済：実施者／納品者と年月日、請求済：請求処理者と年月
-function caseStatusRecordLines(c) {
+// recordOnly（月変チェック・年更算定）：依頼受付の行（手続き予定日）は持たないため出さず、手続き済・納品済・請求済の記録だけを並べる
+function caseStatusRecordLines(c, recordOnly) {
   const lines = [];
-  const planned = c.plannedMonth ? {month: c.plannedMonth, day: c.plannedDay}
-    : (isPlannedStatus(c.status) && c.targetMonth ? {month: c.targetMonth, day: c.targetDay} : null);
+  const status = c.status || '依頼受付';
+  const planned = recordOnly ? null : c.plannedMonth ? {month: c.plannedMonth, day: c.plannedDay}
+    : (isPlannedStatus(status) && c.targetMonth ? {month: c.targetMonth, day: c.targetDay} : null);
   if (planned) lines.push({by: c.assignee || '', status: '依頼受付', date: formatTargetYMD(planned.month, planned.day)});
   Object.entries(CASE_STATUS_RECORDS).forEach(([st, r]) => {
-    if (c[r.month] && caseStageIndex(st) <= caseStageIndex(c.status)) lines.push({by: c[r.by] || '', status: st, date: formatTargetYMD(c[r.month], r.day ? c[r.day] : null)});
+    if (c[r.month] && caseStageIndex(st) <= caseStageIndex(status)) lines.push({by: c[r.by] || '', status: st, date: formatTargetYMD(c[r.month], r.day ? c[r.day] : null)});
   });
   return lines;
 }
-function CaseStatusRecordList({caseData}) {
-  const lines = caseStatusRecordLines(caseData);
+function CaseStatusRecordList({caseData, recordOnly}) {
+  const lines = caseStatusRecordLines(caseData, recordOnly);
   return (
     <div className="mb-6 border border-gray-200 rounded-lg p-3 bg-gray-50">
       <div className="text-sm font-semibold text-gray-600 mb-1">ステータスごとの記録</div>
@@ -3003,7 +3016,7 @@ function MonthlyCheckModal({item, onSave, onClose, masters, currentUser}) {
               <label className="block text-sm font-semibold text-gray-600 mb-1">ステータス</label>
               {(!isHiro && (form.status||'依頼受付') === '請求済')
                 ? <select value={form.status||'依頼受付'} disabled style={{opacity:1,cursor:'default'}}><option>{form.status||'依頼受付'}</option></select>
-                : <select value={form.status||'依頼受付'} onChange={e=>set('status',e.target.value)}>
+                : <select value={form.status||'依頼受付'} onChange={e=>{const v=e.target.value; const staff=loginStaffName(masters, currentUser); setForm(f=>applyRecordOnlyStatusChange(f, v, staff));}}>
                     {CHECK_STATUSES.filter(s => s !== '請求済' || isHiro).map(s=><option key={s}>{s}</option>)}
                     {(form.status === '依頼待ち') && <option value="依頼待ち">依頼待ち</option>}
                   </select>
@@ -3020,6 +3033,7 @@ function MonthlyCheckModal({item, onSave, onClose, masters, currentUser}) {
               <input type="number" value={form.manualBillingAmount||''} onChange={e=>set('manualBillingAmount',e.target.value)} placeholder="空白で自動計算（2500＋人数×200）" min="0" style={{MozAppearance:'textfield'}} />
             </div>
           )}
+          {item && <CaseStatusRecordList caseData={form} recordOnly />}
           <div className="flex gap-3 justify-end">
             <button type="button" className="btn btn-secondary" onClick={onClose}>キャンセル</button>
             <button type="submit" className="btn btn-primary">{item?'保存する':'追加する'}</button>
@@ -3205,6 +3219,11 @@ function AnnualEditModal({caseData, onSave, onClose, masters, currentUser}) {
     manualBillingAmount:  caseData.manualBillingAmount != null ? String(caseData.manualBillingAmount) : '',
   });
   const set = (k, v) => setForm(f => ({...f, [k]: v}));
+  // ステータスごとの記録：開いたときのステータスから変えた場合だけ記録を付ける（対象年月は変えない）。保存時もこの値を使う
+  const recordPreview = useMemo(
+    () => form.status === (caseData.status || '依頼受付') ? caseData
+      : applyRecordOnlyStatusChange(caseData, form.status, loginStaffName(masters, currentUser)),
+    [caseData, form.status, masters, currentUser]);
 
   const custInMaster = masters.customers.some(c => !c.terminated && c.name === caseData.customerName);
   const [custMode, setCustMode] = useState(caseData.customerName && !custInMaster ? 'text' : 'select');
@@ -3220,7 +3239,7 @@ function AnnualEditModal({caseData, onSave, onClose, masters, currentUser}) {
     if (!form.procedure)   { alert('手続き名を選択してください'); return; }
     if (!form.targetMonth) { alert('対象年月を選択してください'); return; }
     onSave({
-      ...caseData,
+      ...recordPreview,
       customerName:         form.customerName,
       no:                   form.no,
       procedure:            form.procedure,
@@ -3332,6 +3351,8 @@ function AnnualEditModal({caseData, onSave, onClose, masters, currentUser}) {
             <label className="block text-sm font-semibold text-gray-600 mb-1">メモ</label>
             <textarea value={form.memo} onChange={e => set('memo', e.target.value)} rows={2} placeholder="備考・詳細" />
           </div>
+
+          <CaseStatusRecordList caseData={recordPreview} recordOnly />
 
           <div className="flex gap-3 justify-end">
             <button type="button" className="btn btn-secondary" onClick={onClose}>キャンセル</button>
@@ -3617,7 +3638,7 @@ function AnnualUpdateScreen({cases, setCases, masters, currentUser}) {
                       <td className="px-3 py-2.5">
                         {c.cancelled
                           ? <StatusBadge status={c.status} />
-                          : <select value={c.status} onChange={e=>setCases(p=>p.map(x=>x.id===c.id?{...x,status:e.target.value}:x))}
+                          : <select value={c.status} onChange={e=>{const v=e.target.value; const staff=loginStaffName(masters, currentUser); setCases(p=>p.map(x=>x.id===c.id?applyRecordOnlyStatusChange(x, v, staff):x));}}
                               className={`status-${c.status} text-xs font-semibold px-2 py-1 rounded-full border-0 cursor-pointer`}
                               style={{appearance:'none',textAlign:'center',width:'100%',opacity:1}}>
                               {STATUSES.map(s=><option key={s}>{s}</option>)}
@@ -3934,7 +3955,7 @@ function MonthlyCheckScreen({checks, setChecks, masters, cases, currentUser}) {
                         ? <span className={`status-${c.status||'依頼受付'} text-xs font-semibold px-2 py-1 rounded-full`}>{c.status||'依頼受付'}</span>
                         : <select
                             value={c.status||'依頼受付'}
-                            onChange={e=>setChecks(p=>p.map(x=>x.id===c.id?{...x,status:e.target.value}:x))}
+                            onChange={e=>{const v=e.target.value; const staff=loginStaffName(masters, currentUser); setChecks(p=>p.map(x=>x.id===c.id?applyRecordOnlyStatusChange(x, v, staff):x));}}
                             className={`status-${c.status||'依頼受付'} text-xs font-semibold px-2 py-1 rounded-full border-0 cursor-pointer`}
                             style={{appearance:'none',textAlign:'center',width:'100%',opacity:1}}>
                             {CHECK_STATUSES.filter(s => s !== '請求済' || isHiro || s === (c.status||'依頼受付')).map(s=><option key={s}>{s}</option>)}
