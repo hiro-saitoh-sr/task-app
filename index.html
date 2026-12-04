@@ -1099,6 +1099,21 @@ function CaseStatusRecordList({caseData}) {
   );
 }
 
+// 編集画面の「📁 納品フォルダを開く」：📧の「このフォルダで登録」で保存した deliveryFolders を開くリンク（読み取り専用。登録がなければ何も出さない）
+function DeliveryFolderLinks({record}) {
+  const folders = recordFolders(record);
+  if (!folders.length) return null;
+  return (
+    <div className="mb-6 flex flex-col gap-1">
+      {folders.map(f => (
+        <a key={f.id} href={DRIVE_FOLDER_URL(f.id)} target="_blank" rel="noopener noreferrer" className="text-sm text-blue-600 underline" title={f.name || ''}>
+          📁 納品フォルダを開く{folders.length > 1 && f.name ? `（${f.name}）` : ''}
+        </a>
+      ))}
+    </div>
+  );
+}
+
 /* ══════════════════════════════════════════
    SIMPLE CONFIRM MODAL
 ══════════════════════════════════════════ */
@@ -1616,6 +1631,7 @@ function CaseModal({caseData, onSave, onClose, masters, currentUser}) {
           </div>
 
           {!isNew && <CaseStatusRecordList caseData={form} />}
+          {!isNew && <DeliveryFolderLinks record={caseData} />}
 
           <div className="flex gap-3 justify-end">
             <button type="button" className="btn btn-secondary" onClick={onClose}>キャンセル</button>
@@ -3322,6 +3338,7 @@ function MonthlyCheckModal({item, onSave, onClose, masters, currentUser}) {
             </div>
           )}
           {item && <CaseStatusRecordList caseData={form} />}
+          {item && <DeliveryFolderLinks record={item} />}
           <div className="flex gap-3 justify-end">
             <button type="button" className="btn btn-secondary" onClick={onClose}>キャンセル</button>
             <button type="submit" className="btn btn-primary">{item?'保存する':'追加する'}</button>
@@ -3641,6 +3658,7 @@ function AnnualEditModal({caseData, onSave, onClose, masters, currentUser}) {
           </div>
 
           <CaseStatusRecordList caseData={{...recordPreview, receivedDate: form.receivedDate}} />
+          <DeliveryFolderLinks record={caseData} />
 
           <div className="flex gap-3 justify-end">
             <button type="button" className="btn btn-secondary" onClick={onClose}>キャンセル</button>
