@@ -4698,7 +4698,7 @@ function PayrollNoteAddModal({customerName, defaultYM, onSave, onClose}) {
   const [ym, setYM]     = useState(defaultYM);
   const [memo, setMemo] = useState('');
   const [err, setErr]   = useState('');
-  // alert/confirm は使わない：ダイアログを閉じたときのウィンドウfocusでFirebase再読込が走り、保存待ち（2秒）の変更が消えるため
+  // alert/confirm は使わない：ダイアログを閉じたときのウィンドウfocusでFirebase再読込が走り、保存待ち（2秒）の間は保存前の値が読み込まれる。その直後に続けて変更すると直前の変更が上書きされ得るため
   const submit = e => {
     e.preventDefault();
     if (!/^\d{4}-\d{2}$/.test(ym)) { setErr('対象年月を選択してください'); return; }
@@ -4824,7 +4824,7 @@ function PayrollMonthModal({payroll, month, year, cases, checks, masters, onSave
     const willBeDone = String(saved.納品日||'').trim() && (!showTaxDelivery || saved.税理士納品済);
     const pendingCount = pendingPayrollNotes(notesPayroll, year, month).length + uncheckedRelatedCount;
     if (willBeDone && pendingCount > 0) {
-      // alertは使わない（ダイアログを閉じたときのfocus再読込で、保存待ちの申し送りが消えるため）。画面内に表示する
+      // alertは使わない（ダイアログを閉じたときのfocus再読込で保存前の値が読み込まれ、続けてチェック等をすると直前の変更が上書きされ得るため）。画面内に表示する
       setBlockMsg(true);
       return;
     }
@@ -5001,7 +5001,7 @@ function PayrollMonthModal({payroll, month, year, cases, checks, masters, onSave
 function PayrollScheduleScreen({payrolls, setPayrolls, masters, setMasters, cases, checks, currentUser}) {
   const [viewMode, setViewMode]             = useState('annual');
   const [selMonth, setSelMonth]             = useState(new Date().getMonth()+1);
-  const [selYear, setSelYear]               = useState(2026);
+  const [selYear, setSelYear]               = useState(new Date().getFullYear());
   const [filterCustomer, setFilterCustomer]     = useState('');
   const [filterAssignee, setFilterAssignee]     = useState('');
   const [filterStatus, setFilterStatus]         = useState('all');
