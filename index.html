@@ -4683,6 +4683,13 @@ const payrollNotes = p => Object.values((p && p.申し送り) || {}).filter(n =>
 const pendingPayrollNotes = (p, y, m) => payrollNotes(p)
   .filter(n => !n.checkedAt && n.ym === noteYM(y, m))
   .sort((a, b) => String(a.createdAt||'').localeCompare(String(b.createdAt||'')));
+// その月の申し送り（未確認・確認済みとも）。登録順
+const monthPayrollNotes = (p, y, m) => payrollNotes(p)
+  .filter(n => n.ym === noteYM(y, m))
+  .sort((a, b) => String(a.createdAt||'').localeCompare(String(b.createdAt||'')));
+// 月次データ入力の「関連する案件」の確認チェック（2026-12-18追加）
+// payrolls/{id}/関連確認/{'YYYY-MM'}/{key} = {label, checkedAt, checkedBy}  key：案件 case_{casesのid}／月変 check_{checksのid}
+const relatedConfirms = (p, y, m) => ((p && p.関連確認) || {})[noteYM(y, m)] || {};
 const checkedPayrollNotes = p => payrollNotes(p)
   .filter(n => n.checkedAt)
   .sort((a, b) => String(b.checkedAt||'').localeCompare(String(a.checkedAt||'')));
@@ -4732,6 +4739,7 @@ function PayrollNotesPanel({notesPayroll, customerName, year, month, onAddNote, 
       </span>
     : null;
   const pending = pendingPayrollNotes(notesPayroll, year, month);
+  const monthNotes = monthPayrollNotes(notesPayroll, year, month); // チェック済みも同じ一覧に表示し続ける
   const history = checkedPayrollNotes(notesPayroll);
   return (
     <div className="mb-5 p-3 rounded-lg" style={pending.length>0
@@ -4739,27 +4747,30 @@ function PayrollNotesPanel({notesPayroll, customerName, year, month, onAddNote, 
       : {background:'#f9fafb', border:'1px solid #e5e7eb'}}>
       <div className="flex items-center justify-between mb-1">
         <p className="text-sm font-semibold" style={{color: pending.length>0 ? '#b91c1c' : '#4b5563'}}>
-          📝 申し送り事項（{year}年{month}月）{pending.length>0 ? `　未確認 ${pending.length}件` : ''}
+          📝 申し送り事項（{year}年{month}月）{monthNotes.length>0 ? `　未確認 ${pending.length}件／確認済み ${monthNotes.length-pending.length}件` : ''}
         </p>
         <button type="button" onClick={()=>setAdding(true)} className="text-xs px-2 py-1 bg-white border border-gray-300 rounded hover:bg-gray-50 font-medium">＋追加</button>
       </div>
-      {pending.length===0
-        ? <p className="text-xs text-gray-400">この月の未確認の申し送り事項はありません。</p>
+      {monthNotes.length===0
+        ? <p className="text-xs text-gray-400">この月の申し送り事項はありません。</p>
         : <div className="space-y-1.5 mt-2">
-            {pending.map(n => (
-              <div key={n.id} className="flex items-start gap-2 bg-white rounded px-2 py-1.5" style={{border:'1px solid #fecaca'}}>
-                <input type="checkbox" checked={false} onChange={()=>onCheckNote(n.id, true)} title="確認済みにする"
+            {monthNotes.map(n => { const done = !!n.checkedAt; return (
+              <div key={n.id} className="flex items-start gap-2 rounded px-2 py-1.5"
+                style={done ? {background:'#f0fdf4', border:'1px solid #86efac'} : {background:'white', border:'1px solid #fecaca'}}>
+                <input type="checkbox" checked={done} onChange={e=>onCheckNote(n.id, e.target.checked)} title={done ? 'チェックを外すと未確認に戻ります' : '確認済みにする'}
                   style={{width:'20px',height:'20px',marginTop:'2px',cursor:'pointer',flexShrink:0,accentColor:'#16a34a'}} />
-                <div className="flex-1 text-sm" style={{whiteSpace:'pre-wrap',wordBreak:'break-word'}}>
+                <div className="flex-1 text-sm" style={{whiteSpace:'pre-wrap',wordBreak:'break-word',color: done ? '#4b5563' : '#111827'}}>
                   {n.memo}
-                  <div className="text-xs text-gray-400 mt-0.5">登録：{n.createdAt}{n.createdBy ? `（${n.createdBy}）` : ''}</div>
+                  <div className="text-xs text-gray-400 mt-0.5">登録：{n.createdAt}{n.createdBy ? `（${n.createdBy}）` : ''}
+                    {done && <span className="ml-2 font-semibold" style={{color:'#15803d'}}>✓ 確認：{n.checkedAt}{n.checkedBy ? `（${n.checkedBy}）` : ''}</span>}
+                  </div>
                 </div>
-                {ConfirmInline({n, kind:'delete', label:'削除しますか？', onYes:()=>onDeleteNote(n.id)}) ||
+                {!done && (ConfirmInline({n, kind:'delete', label:'削除しますか？', onYes:()=>onDeleteNote(n.id)}) ||
                 <button type="button" onClick={()=>setConfirming({id:n.id, kind:'delete'})}
-                  className="text-gray-300 hover:text-red-500 text-sm leading-none px-1" title="削除（打ち間違いの訂正用）">✕</button>}
+                  className="text-gray-300 hover:text-red-500 text-sm leading-none px-1" title="削除（打ち間違いの訂正用）">✕</button>)}
               </div>
-            ))}
-            <p className="text-xs" style={{color:'#b91c1c'}}>※ 未確認の申し送り事項がある間は「納品済」にできません。</p>
+            ); })}
+            {pending.length>0 && <p className="text-xs" style={{color:'#b91c1c'}}>※ 未確認の申し送り事項がある間は「納品済」にできません。</p>}
           </div>}
       <div className="mt-2">
         <button type="button" onClick={()=>setShowHist(v=>!v)} className="text-xs text-gray-500 hover:text-gray-700 select-none">
@@ -4789,11 +4800,14 @@ function PayrollNotesPanel({notesPayroll, customerName, year, month, onAddNote, 
   );
 }
 
-function PayrollMonthModal({payroll, month, year, cases, checks, masters, onSave, onClose, notesPayroll, onAddNote, onCheckNote, onDeleteNote}) {
+function PayrollMonthModal({payroll, month, year, cases, checks, masters, onSave, onClose, notesPayroll, onAddNote, onCheckNote, onDeleteNote, onCheckRelated}) {
   const md = (payroll.yearData&&payroll.yearData[year]&&payroll.yearData[year][month]) || PB();
   const [form,setForm]=useState({...PB(),...md});
   const set=(k,v)=>setForm(f=>({...f,[k]:v}));
+  // 群の開閉：利用者が▶▼を押した群はその状態。押していない群は「画面を開いた時点で未確認があった群」を開く
+  // （チェックし終えた瞬間に閉じないよう、判定は開いた時点の1回だけ＝initialOpenRef）
   const [expandedGroups,setExpandedGroups]=useState({});
+  const initialOpenRef = useRef(null);
   const [blockMsg,setBlockMsg]=useState(false);
   // 顧問先マスタで「給与明細一覧を税理士にも送付」がONの顧問先のみ、税理士納品チェックを表示する
   const custMaster = masterList(masters.customers).find(c => c.name===payroll.customerName);
@@ -4808,7 +4822,7 @@ function PayrollMonthModal({payroll, month, year, cases, checks, masters, onSave
     if (saved.税理士納品済) saved.税理士納品済 = true; else delete saved.税理士納品済;
     // 保存結果が「納品済」（一覧の判定 getStatus と同じ条件）になるのに、この月に未確認の申し送り事項があれば保存しない
     const willBeDone = String(saved.納品日||'').trim() && (!showTaxDelivery || saved.税理士納品済);
-    const pendingCount = pendingPayrollNotes(notesPayroll, year, month).length;
+    const pendingCount = pendingPayrollNotes(notesPayroll, year, month).length + uncheckedRelatedCount;
     if (willBeDone && pendingCount > 0) {
       // alertは使わない（ダイアログを閉じたときのfocus再読込で、保存待ちの申し送りが消えるため）。画面内に表示する
       setBlockMsg(true);
@@ -4834,7 +4848,7 @@ function PayrollMonthModal({payroll, month, year, cases, checks, masters, onSave
         const ym = parseISOYM(v);
         return ym && (ym===targetYMInt || ym===prevYMInt);
       });
-      return matches.length>0 ? {procedure:c.procedure, matches, memo:c.memo} : null;
+      return matches.length>0 ? {key:`case_${c.id}`, procedure:c.procedure, matches, memo:c.memo} : null;
     })
     .filter(Boolean);
   // 手続きマスタのグループ設定に基づき関連案件をグルーピング（未設定・未登録の手続きは「その他」）
@@ -4853,46 +4867,76 @@ function PayrollMonthModal({payroll, month, year, cases, checks, masters, onSave
     const ym = parseYM(c.revisionMonth);
     return ym && (ym===targetYMInt || ym===prevYMInt);
   });
+  // 関連する案件の確認チェック（全部チェックしないと納品済にできない）。表示中の項目だけを数える
+  const relatedConfirmMap = relatedConfirms(notesPayroll, year, month);
+  const relatedKeyOfCheck = c => `check_${c.id}`;
+  const isRelatedChecked = key => !!relatedConfirmMap[key];
+  const relatedAllKeys = [...relatedCases.map(rc=>rc.key), ...relatedChecks.map(relatedKeyOfCheck)];
+  const uncheckedRelatedCount = relatedAllKeys.filter(k => !isRelatedChecked(k)).length;
+  const groupUnchecked = (g, items) => items.filter(rc => !isRelatedChecked(g==='月額変更届' ? relatedKeyOfCheck(rc) : rc.key)).length;
+  if (initialOpenRef.current === null) {
+    initialOpenRef.current = new Set([...PROCEDURE_GROUPS, '月額変更届'].filter(g => {
+      const items = g==='月額変更届' ? relatedChecks : (groupedCases[g] || []);
+      return groupUnchecked(g, items) > 0;
+    }));
+  }
+  const RelatedCheckbox = ({k, label}) => (
+    <input type="checkbox" checked={isRelatedChecked(k)} onChange={e=>onCheckRelated(noteYM(year, month), k, label, e.target.checked)}
+      title={isRelatedChecked(k) ? `確認：${relatedConfirmMap[k].checkedAt}${relatedConfirmMap[k].checkedBy ? `（${relatedConfirmMap[k].checkedBy}）` : ''}` : '確認済みにする'}
+      style={{width:'18px',height:'18px',marginTop:'2px',cursor:'pointer',flexShrink:0,accentColor:'#16a34a'}} />
+  );
 
   return (
     <div className="modal-overlay">
-      <div className="modal-box" style={{width:'640px'}}>
+      <div className="modal-box" style={{width:'920px'}}>
         <h2 className="text-xl font-bold mb-1">{payroll.customerName}</h2>
         <p className="text-sm text-gray-500 mb-5">{year}年 {month}月 — 月次データ入力</p>
         <PayrollNotesPanel notesPayroll={notesPayroll} customerName={payroll.customerName} year={year} month={month}
           onAddNote={onAddNote} onCheckNote={onCheckNote} onDeleteNote={onDeleteNote} />
         {(relatedCases.length>0 || relatedChecks.length>0) && (
           <div className="mb-5 p-3 rounded-lg" style={{background:'#fff7ed', border:'1px solid #fdba74'}}>
-            <p className="text-xs font-semibold mb-2" style={{color:'#9a3412'}}>⚠️ 関連する案件（{prevMonth}月・{month}月）</p>
+            <p className="text-sm font-semibold mb-2" style={{color:'#9a3412'}}>⚠️ 関連する案件（{prevMonth}月・{month}月）
+              <span className="ml-2" style={{color: uncheckedRelatedCount>0 ? '#b91c1c' : '#15803d'}}>
+                {uncheckedRelatedCount>0 ? `未確認 ${uncheckedRelatedCount}件` : '✓ すべて確認済み'}
+              </span>
+            </p>
             <div className="space-y-1.5">
               {[...PROCEDURE_GROUPS, '月額変更届'].map(g => {
                 const isCheckGroup = g==='月額変更届';
                 const items = isCheckGroup ? relatedChecks : groupedCases[g];
                 if (!items || items.length===0) return null;
-                const expanded = !!expandedGroups[g];
+                const unchecked = groupUnchecked(g, items);
+                const expanded = g in expandedGroups ? !!expandedGroups[g] : initialOpenRef.current.has(g);
                 return (
                   <div key={g}>
                     <div
                       className="text-sm font-semibold cursor-pointer select-none"
                       style={{color:'#9a3412'}}
-                      onClick={()=>setExpandedGroups(eg=>({...eg,[g]:!eg[g]}))}
+                      onClick={()=>setExpandedGroups(eg=>({...eg,[g]:!expanded}))}
                     >
                       {expanded?'▼':'▶'} {g} {items.length}件
+                      <span className="ml-1 text-xs" style={{color: unchecked>0 ? '#b91c1c' : '#15803d'}}>{unchecked>0 ? `（未確認 ${unchecked}）` : '（✓ 確認済み）'}</span>
                     </div>
                     {expanded && (
                       <div className="pl-4 space-y-1 mt-1">
                         {isCheckGroup ? items.map((rc,i)=>(
-                          <div key={`chk-${i}`} className="text-sm" style={{color:'#374151'}}>
-                            <span className="font-semibold">月額変更届｜</span>
-                            <span className="text-gray-500">改定月：{rc.revisionMonth}｜{(rc.procedureBy||'').replace(/\n/g,'、')}</span>
-                          </div>
+                          <label key={`chk-${i}`} className="flex items-start gap-2 text-sm cursor-pointer" style={{color:'#374151'}}>
+                            <RelatedCheckbox k={relatedKeyOfCheck(rc)} label={`月額変更届｜改定月：${rc.revisionMonth}`} />
+                            <span>
+                              <span className="font-semibold">月額変更届｜</span>
+                              <span className="text-gray-500">改定月：{rc.revisionMonth}｜{(rc.procedureBy||'').replace(/\n/g,'、')}</span>
+                            </span>
+                          </label>
                         )) : items.map((rc,i)=>{
                           const dateText = rc.matches.map(([field,date])=>`${field}：${date}`).join('、');
                           return (
-                            <div key={`case-${g}-${i}`} className="text-sm" style={{color:'#374151'}}>
-                              <span className="font-semibold">{rc.procedure}</span>
-                              <span className="text-gray-500">｜{dateText}{rc.memo ? `｜${rc.memo}` : ''}</span>
-                            </div>
+                            <label key={`case-${g}-${i}`} className="flex items-start gap-2 text-sm cursor-pointer" style={{color:'#374151'}}>
+                              <RelatedCheckbox k={rc.key} label={`${rc.procedure}｜${dateText}`} />
+                              <span>
+                                <span className="font-semibold">{rc.procedure}</span>
+                                <span className="text-gray-500">｜{dateText}{rc.memo ? `｜${rc.memo}` : ''}</span>
+                              </span>
+                            </label>
                           );
                         })}
                       </div>
@@ -4936,9 +4980,12 @@ function PayrollMonthModal({payroll, month, year, cases, checks, masters, onSave
               <div><label className="block text-sm font-semibold text-gray-600 mb-1">賞与明細納品日</label><input value={form.賞与納品日} onChange={e=>set('賞与納品日',e.target.value)} placeholder="例：25" /></div>
             </div>
           </div>
-          {blockMsg && pendingPayrollNotes(notesPayroll, year, month).length>0 && (
+          {blockMsg && (pendingPayrollNotes(notesPayroll, year, month).length + uncheckedRelatedCount)>0 && (
             <p className="mb-3 p-2 rounded text-sm font-semibold" style={{background:'#fee2e2',color:'#b91c1c',border:'1px solid #f87171'}}>
-              ⚠️ この月（{year}年{month}月）に未確認の申し送り事項が{pendingPayrollNotes(notesPayroll, year, month).length}件あります。確認してチェックを入れてから「納品済」にしてください。（給与明細納品日{showTaxDelivery ? '・税理士へも納品済' : ''}を空欄にすれば、他の項目は保存できます）
+              ⚠️ この月（{year}年{month}月）に未確認の
+              {[pendingPayrollNotes(notesPayroll, year, month).length>0 && `申し送り事項が${pendingPayrollNotes(notesPayroll, year, month).length}件`,
+                uncheckedRelatedCount>0 && `関連する案件が${uncheckedRelatedCount}件`].filter(Boolean).join('、')}
+              あります。確認してチェックを入れてから「納品済」にしてください。（給与明細納品日{showTaxDelivery ? '・税理士へも納品済' : ''}を空欄にすれば、他の項目は保存できます）
             </p>
           )}
           <div className="flex gap-3 justify-end">
@@ -5024,6 +5071,18 @@ function PayrollScheduleScreen({payrolls, setPayrolls, masters, setMasters, case
     return {...ns, [id]: n};
   });
   const deleteNote = (pid, id) => updateNotes(pid, ns => { const r = {...ns}; delete r[id]; return r; });
+  // 関連する案件の確認チェック：payrolls[i].関連確認[ym][key]。外したらキーを消し、空になった月・全体もキーごと外す
+  const checkRelated = (pid, ym, key, label, checked) => setPayrolls(p=>p.map(x=>{
+    if(x.id!==pid) return x;
+    const all = {...(x.関連確認||{})};
+    const month = {...(all[ym]||{})};
+    if(checked){ const by = loginStaffName(masters, currentUser); month[key] = {label, checkedAt: noteNow(), ...(by ? {checkedBy: by} : {})}; }
+    else delete month[key];
+    if(Object.keys(month).length>0) all[ym] = month; else delete all[ym];
+    const next = {...x};
+    if(Object.keys(all).length>0) next.関連確認 = all; else delete next.関連確認;
+    return next;
+  }));
   const editMDLive = editMD ? (payrolls.find(x=>x.id===editMD.payroll.id) || editMD.payroll) : null;
   const NoteAddButton = ({p, ym}) => p.terminated ? null : (
     <button type="button" onClick={()=>setNoteTarget({payroll:p, ym})} title="申し送り事項を追加"
@@ -5380,7 +5439,8 @@ function PayrollScheduleScreen({payrolls, setPayrolls, masters, setMasters, case
       {kartePayroll && <PayrollKarteModal key={`${kartePayroll.id}-${karteEditing?'edit':'view'}`} payroll={kartePayroll} masters={masters} currentUser={currentUser} initialEditing={karteEditing} onSave={handleSaveKarte} onClose={()=>setKarteId(null)} />}
       {editMD && <PayrollMonthModal payroll={editMD.payroll} month={editMD.month} year={editMD.year} cases={cases} checks={checks} masters={masters} onSave={handleSaveMonth} onClose={()=>setEditMD(null)}
         notesPayroll={editMDLive} onAddNote={(ym,memo)=>addNote(editMD.payroll.id, ym, memo)}
-        onCheckNote={(id,checked)=>checkNote(editMD.payroll.id, id, checked)} onDeleteNote={id=>deleteNote(editMD.payroll.id, id)} />}
+        onCheckNote={(id,checked)=>checkNote(editMD.payroll.id, id, checked)}
+        onCheckRelated={(ym,key,label,checked)=>checkRelated(editMD.payroll.id, ym, key, label, checked)} onDeleteNote={id=>deleteNote(editMD.payroll.id, id)} />}
       {noteTarget && <PayrollNoteAddModal customerName={noteTarget.payroll.customerName} defaultYM={noteTarget.ym}
         onSave={(ym,memo)=>{ addNote(noteTarget.payroll.id, ym, memo); setNoteTarget(null); }} onClose={()=>setNoteTarget(null)} />}
       {termCust && (
