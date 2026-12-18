@@ -954,6 +954,69 @@ function daysUntil36Kisan(str) {
   if (Math.floor((d - today) / 86400000) < 0) d = new Date(thisYear + 1, month - 1, day);
   return Math.floor((d - today) / 86400000);
 }
+/* ── 36協定：起算日のサイクルで案件を判定（2026-12-19。ポータル business-status.js と同じ判定） ──
+   顧問先マスタの起算日（年なし「4/1」等）から、次の起算日 N（今日以降で最初）とその1年前 P を求め、
+   判定月が「P の月の翌月〜N の月」に入る36協定の案件（取消済み除く）を N のための案件とする（複数なら判定月→idが大きいもの）。
+   判定月＝手続き時点の年月：手続き実施月 doneMonth → 手続き予定月 plannedMonth → targetMonth の順。
+   ※ targetMonth は納品済・請求済で納品月・請求月へ書き換わるため、起算日を過ぎて納品済・請求済になった案件を
+     次回分と誤認しないよう、手続き時点の記録を優先する（手続き済になるのは起算日より前＝利用者確認済み）。 */
+function parseKisan36(str) {
+  if (!str) return null;
+  let m = String(str).match(/(\d+)月(\d+)日/) || String(str).trim().match(/^(\d{1,2})[\/\-](\d{1,2})$/);
+  if (!m) return null;
+  const month = parseInt(m[1]), day = parseInt(m[2]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return {month, day};
+}
+function kisan36Cycle(str) {
+  const k = parseKisan36(str); if (!k) return null;
+  const t = new Date(); t.setHours(0,0,0,0);
+  let n = new Date(t.getFullYear(), k.month-1, k.day);
+  if (n < t) n = new Date(t.getFullYear()+1, k.month-1, k.day);
+  const p = new Date(n.getFullYear()-1, k.month-1, k.day);
+  const ymOf = d => d.getFullYear()*100 + d.getMonth()+1;
+  return {next: n, prev: p, nextYM: ymOf(n), prevYM: ymOf(p)};
+}
+const ymAddMonths = (ym, n) => { const t = Math.floor(ym/100)*12 + (ym%100 - 1) + n; return Math.floor(t/12)*100 + (t%12) + 1; };
+const ymLabelOf  = ym => `${Math.floor(ym/100)}年${ym%100}月`;
+// 判定に使う年月と日（手続き実施 → 手続き予定 → 表示用の順）
+function case36JudgeDate(c) {
+  if (parseYM(c.doneMonth))    return {ym: parseYM(c.doneMonth),    day: c.doneDay || null};
+  if (parseYM(c.plannedMonth)) return {ym: parseYM(c.plannedMonth), day: c.plannedDay || null};
+  return {ym: parseYM(c.targetMonth), day: c.targetDay || null};
+}
+function pick36Case(cases, customerName, inRange) {
+  let best = null;
+  (cases||[]).forEach(c => {
+    if (!c || c.cancelled || c.procedure !== '36協定' || c.customerName !== customerName) return;
+    const {ym} = case36JudgeDate(c);
+    if (!ym || !inRange(ym)) return;
+    if (!best || ym > best.ym || (ym === best.ym && c.id > best.c.id)) best = {c, ym};
+  });
+  return best;
+}
+// 今回（次の起算日 N）のための案件 {c, ym}（なければ null）
+const find36CaseForCycle = (cases, customerName, cycle) =>
+  cycle ? pick36Case(cases, customerName, ym => ym > cycle.prevYM && ym <= cycle.nextYM) : null;
+// 次回分の下書き：前回（判定月が最新）の36協定案件の手続き月を1年後へ。前回がなければ起算日の前月1日
+function draft36NextCase(cases, customer, cycle) {
+  const prev = pick36Case(cases, customer.name, () => true);
+  let ym, day;
+  if (prev) { const j = case36JudgeDate(prev.c); ym = ymAddMonths(j.ym, 12); day = j.day || 1; }
+  else { ym = ymAddMonths(cycle.nextYM, -1); day = 1; }
+  // 1年後にずらした月が今回の期間に入らない場合（手続き月の大きな変動）は期間内に寄せる。確認画面で変更可
+  if (ym > cycle.nextYM) ym = cycle.nextYM;
+  if (ym <= cycle.prevYM) ym = ymAddMonths(cycle.prevYM, 1);
+  const p = prev ? prev.c : {};
+  return {
+    customerName: customer.name, no: customer.no || p.no || '',
+    targetMonth: ymLabelOf(ym), targetDay: Number(day) || 1,
+    assignee: p.assignee || '', memo: p.memo || '', billingAmount: p.billingAmount == null ? '' : p.billingAmount,
+    prevLabel: prev ? `${ymLabelOf(prev.ym)}（${p.status}）` : '',
+  };
+}
+const KYOUTEI36_BADGE_STATUSES = ['手続き済', '納品済', '請求済'];
+
 function nextId(list) { return Math.max(0, ...list.map(x => x.id||0)) + 1; }
 function renderMemo(text) {
   if (!text) return null;
@@ -2106,20 +2169,6 @@ function CaseListScreen({cases, setCases, masters, currentUser, checks, setCheck
     });
   }, [masters.customers]);
 
-  const case36StatusByCustomer = useMemo(()=>{
-    const currentYear = new Date().getFullYear();
-    const map = {};
-    cases.forEach(c => {
-      if (c.cancelled || c.procedure !== '36協定') return;
-      const ym = parseYM(c.targetMonth);
-      if (!ym || Math.floor(ym / 100) !== currentYear) return;
-      const existing = map[c.customerName];
-      if (!existing || ym > existing.ym || (ym === existing.ym && c.id > existing.id)) {
-        map[c.customerName] = {ym, id: c.id, status: c.status};
-      }
-    });
-    return map;
-  }, [cases]);
 
   const tabCounts = useMemo(()=>{
     const active = cases.filter(c=>!c.cancelled&&!c.isAnnualOnly);
@@ -2556,40 +2605,148 @@ function CaseListScreen({cases, setCases, masters, currentUser, checks, setCheck
           </div>
         </div>
       )}
-      {showAlert36 && (
-        <div className="modal-overlay">
-          <div className="modal-box" style={{width:'480px', maxHeight:'80vh', overflowY:'auto'}}>
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-bold text-gray-800">⚠️ 36協定 起算日が近い顧問先</h2>
-              <button onClick={()=>setShowAlert36(false)} className="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
-            </div>
-            <div className="divide-y divide-gray-100">
-              {alertCustomers36.map(c=>{
-                const d = daysUntil36Kisan(c['36協定起算日']);
-                const case36 = case36StatusByCustomer[c.name];
-                const badgeStatus = case36 && (case36.status==='手続き済' || case36.status==='納品済') ? case36.status : null;
-                return (
-                  <div key={c.id} className="flex items-center justify-between py-3 text-sm">
-                    <div>
-                      <div className="font-semibold text-gray-800">{c.name}</div>
-                      <div className="text-gray-500 text-xs mt-0.5 flex items-center gap-2">
-                        <span>起算日: {c['36協定起算日']}</span>
-                        {badgeStatus && <StatusBadge status={badgeStatus} />}
-                      </div>
-                    </div>
-                    <div className={`font-bold ${d===0?'text-red-600':d<=7?'text-orange-600':'text-amber-600'}`}>
-                      {d===0?'本日':'あと'+d+'日'}
-                    </div>
+      {showAlert36 && <Kyoutei36AlertModal cases={cases} setCases={setCases} masters={masters} currentUser={currentUser} onClose={()=>setShowAlert36(false)} />}
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════
+   36協定 起算日が近い顧問先（案件管理・マスタ管理で共通。2026-12-19）
+   ・起算日まで0〜50日の顧問先に、今回（次の起算日）のための案件の状態を表示（判定は find36CaseForCycle）
+   ・未登録の顧問先はチェックして「次回分を作成」→ 確認画面（対象年月・日・担当者・メモを変更可）→ 依頼受付で登録
+   ・alert/confirm は使わない（focus再読込で直前の変更が上書きされ得るため。PROJECT_STATUS「既知の課題」）
+══════════════════════════════════════════ */
+function Kyoutei36AlertModal({cases, setCases, masters, currentUser, onClose}) {
+  const [checked, setChecked] = useState({});   // 顧問先id → true
+  const [drafts, setDrafts]   = useState(null); // 確認画面の下書き（null＝一覧）
+  const [errs, setErrs]       = useState({});
+  const [doneMsg, setDoneMsg] = useState('');
+  const rows = (masters.customers||[])
+    .filter(c => !c.terminated)
+    .map(c => ({c, d: daysUntil36Kisan(c['36協定起算日']), cycle: kisan36Cycle(c['36協定起算日'])}))
+    .filter(r => r.d !== null && r.d >= 0 && r.d <= 50 && r.cycle)
+    .sort((a, b) => a.d - b.d)
+    .map(r => ({...r, found: find36CaseForCycle(cases, r.c.name, r.cycle)}));
+  const missing = rows.filter(r => !r.found);
+  const selected = missing.filter(r => checked[r.c.id]);
+  const fmtDate = d => `${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日`;
+
+  const openConfirm = () => {
+    setDrafts(selected.map(r => ({...draft36NextCase(cases, r.c, r.cycle), _id: r.c.id, _cycle: r.cycle, _kisan: r.c['36協定起算日']})));
+    setErrs({}); setDoneMsg('');
+  };
+  const setDraft = (i, k, v) => setDrafts(ds => ds.map((d, j) => j === i ? {...d, [k]: v} : d));
+  const create = () => {
+    const e = {};
+    drafts.forEach((d, i) => {
+      const ym = parseYM(d.targetMonth);
+      if (!ym) e[i] = '対象年月を選択してください';
+      else if (ym <= d._cycle.prevYM || ym > d._cycle.nextYM)
+        e[i] = `対象年月は ${ymLabelOf(ymAddMonths(d._cycle.prevYM, 1))}〜${ymLabelOf(d._cycle.nextYM)} の範囲にしてください（今回の起算日の案件として判定される範囲）`;
+      else if (find36CaseForCycle(cases, d.customerName, d._cycle)) e[i] = 'すでに今回分の案件があります';
+    });
+    setErrs(e);
+    if (Object.keys(e).length > 0) return;
+    const now = new Date(), p2 = n => String(n).padStart(2,'0');
+    const todayStr = `${now.getFullYear()}/${p2(now.getMonth()+1)}/${p2(now.getDate())}`;
+    setCases(list => {
+      let next = [...list];
+      drafts.forEach(d => {
+        const day = Number(d.targetDay) || 1;
+        next = [...next, {
+          id: nextId(next), no: d.no, customerName: d.customerName, procedure: '36協定',
+          memo: d.memo || '', assignee: d.assignee || '', status: '依頼受付', receivedDate: todayStr,
+          billingAmount: d.billingAmount, targetMonth: d.targetMonth, targetDay: day,
+          plannedMonth: d.targetMonth, plannedDay: day, cancelled: false,
+        }];
+      });
+      return next;
+    });
+    setDoneMsg(`${drafts.length}件の36協定の案件を「依頼受付」で作成しました`);
+    setChecked({}); setDrafts(null);
+  };
+
+  return (
+    <div className="modal-overlay">
+      <div className="modal-box" style={{width: drafts ? '1040px' : '700px', maxHeight:'85vh', overflowY:'auto'}}>
+        <div className="flex items-center justify-between mb-2">
+          <h2 className="text-lg font-bold text-gray-800">{drafts ? '36協定 次回分の作成（確認）' : '⚠️ 36協定 起算日が近い顧問先'}</h2>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
+        </div>
+        {!drafts && <>
+          <p className="text-xs text-gray-500 mb-3">状態は、前回の起算日の翌月〜今回の起算日の月に手続き（予定）した36協定の案件で判定しています。</p>
+          {doneMsg && <p className="mb-3 p-2 rounded text-sm font-semibold" style={{background:'#dcfce7',color:'#166534'}}>✅ {doneMsg}</p>}
+          <div className="divide-y divide-gray-100">
+            {rows.map(({c, d, cycle, found}) => (
+              <div key={c.id} className="flex items-center gap-3 py-3 text-sm">
+                <div style={{width:'22px'}}>
+                  {!found && <input type="checkbox" checked={!!checked[c.id]} onChange={e=>setChecked(s=>({...s,[c.id]:e.target.checked}))}
+                    title="次回分を作成する" style={{width:'18px',height:'18px',cursor:'pointer',accentColor:'#2563eb'}} />}
+                </div>
+                <div className="flex-1">
+                  <div className="font-semibold text-gray-800">{c.name}</div>
+                  <div className="text-gray-500 text-xs mt-0.5 flex items-center gap-2 flex-wrap">
+                    <span>起算日: {fmtDate(cycle.next)}</span>
+                    {found
+                      ? <><StatusBadge status={found.c.status} /><span>（{ymLabelOf(found.ym)}の案件）</span></>
+                      : <span className="font-semibold rounded px-1.5" style={{background:'#fee2e2',color:'#b91c1c'}}>未登録</span>}
                   </div>
-                );
-              })}
-            </div>
-            <div className="flex justify-end mt-5">
-              <button className="btn btn-secondary" onClick={()=>setShowAlert36(false)}>閉じる</button>
+                </div>
+                <div className={`font-bold whitespace-nowrap ${d===0?'text-red-600':d<=7?'text-orange-600':'text-amber-600'}`}>
+                  {d===0?'本日':'あと'+d+'日'}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-between items-center mt-5 gap-3">
+            <span className="text-xs text-gray-500">{missing.length>0 ? `未登録 ${missing.length}社：チェックして次回分を作成できます` : ''}</span>
+            <div className="flex gap-2">
+              {missing.length>0 && <button className="btn btn-primary whitespace-nowrap" disabled={selected.length===0}
+                style={selected.length===0?{opacity:0.5,cursor:'not-allowed'}:{}} onClick={openConfirm}>
+                選択した{selected.length}社の次回分を作成</button>}
+              <button className="btn btn-secondary whitespace-nowrap" onClick={onClose}>閉じる</button>
             </div>
           </div>
-        </div>
-      )}
+        </>}
+        {drafts && <>
+          <p className="text-xs text-gray-500 mb-3">前回の36協定の案件の手続き月を1年後にずらしています（前回がない顧問先は起算日の前月）。内容を確認・変更して「作成する」を押してください。ステータスは「依頼受付」、受付日は今日になります。</p>
+          <table className="w-full text-sm border-collapse">
+            <thead><tr className="bg-gray-50 text-gray-600 text-xs">
+              <th className="px-2 py-2 text-left">顧問先・起算日</th><th className="px-2 py-2 text-left">前回の案件</th>
+              <th className="px-2 py-2 text-left" style={{width:'180px'}}>対象年月</th><th className="px-2 py-2 text-left" style={{width:'80px'}}>日</th>
+              <th className="px-2 py-2 text-left" style={{width:'110px'}}>担当者</th><th className="px-2 py-2 text-left">メモ</th>
+            </tr></thead>
+            <tbody>
+              {drafts.map((d, i) => (
+                <React.Fragment key={d._id}>
+                  <tr className="border-t border-gray-100 align-top">
+                    <td className="px-2 py-2"><div className="font-semibold">{d.customerName}</div><div className="text-xs text-gray-500">起算日: {fmtDate(d._cycle.next)}</div></td>
+                    <td className="px-2 py-2 text-xs text-gray-500">{d.prevLabel || 'なし'}</td>
+                    <td className="px-2 py-2"><YearMonthPicker value={d.targetMonth} onChange={v=>setDraft(i,'targetMonth',v)} /></td>
+                    <td className="px-2 py-2">
+                      <select value={d.targetDay} onChange={e=>setDraft(i,'targetDay',Number(e.target.value))}>
+                        {Array.from({length:31},(_,k)=>k+1).map(n=><option key={n} value={n}>{n}日</option>)}
+                      </select>
+                    </td>
+                    <td className="px-2 py-2">
+                      <select value={d.assignee} onChange={e=>setDraft(i,'assignee',e.target.value)}>
+                        <option value="">（未設定）</option>
+                        {masterList(masters.assignees).map(a=><option key={a.id} value={a.name}>{a.name}</option>)}
+                      </select>
+                    </td>
+                    <td className="px-2 py-2"><input value={d.memo} onChange={e=>setDraft(i,'memo',e.target.value)} /></td>
+                  </tr>
+                  {errs[i] && <tr><td colSpan={6} className="px-2 pb-2 text-xs font-semibold" style={{color:'#b91c1c'}}>⚠️ {errs[i]}</td></tr>}
+                </React.Fragment>
+              ))}
+            </tbody>
+          </table>
+          <div className="flex justify-end gap-2 mt-5">
+            <button className="btn btn-secondary" onClick={()=>{setDrafts(null);setErrs({});}}>戻る</button>
+            <button className="btn btn-primary" onClick={create}>{drafts.length}件を作成する</button>
+          </div>
+        </>}
+      </div>
     </div>
   );
 }
@@ -5809,7 +5966,7 @@ function MasterItemModal({title, item, onSave, onClose, showNo, tab, assignees, 
             <div className="grid grid-cols-2 gap-3 mb-3">
               <div>
                 <label className="block text-sm font-semibold text-gray-600 mb-1">36協定起算日</label>
-                <input value={form['36協定起算日']||''} onChange={e=>set('36協定起算日',e.target.value)} placeholder="例: 4月1日" />
+                <Kisan36Input value={form['36協定起算日']||''} onChange={v=>set('36協定起算日',v)} />
               </div>
               <div>
                 <label className="block text-sm font-semibold text-gray-600 mb-1">その他労使協定の届出</label>
@@ -5970,7 +6127,36 @@ function PartnerItemModal({title, item, onSave, onClose, customers}) {
   );
 }
 
-function MasterScreen({masters, setMasters}) {
+// 36協定起算日の入力（年なしの月日。2026-12-19）：［月］［日］を選ぶ。保存形式は従来どおり「4/1」（GAS・ポータル・Excel出力が読む）
+// 「4月1日」等の既存の書き方も読み取って表示し、変更したときだけ「M/D」で保存する。月だけ選んだ途中状態は保存しない
+function Kisan36Input({value, onChange}) {
+  const k = parseKisan36(value);
+  const [mon, setMon] = useState(k ? k.month : '');
+  const [day, setDay] = useState(k ? k.day : '');
+  useEffect(() => { const kk = parseKisan36(value); if (kk) { setMon(kk.month); setDay(kk.day); } else if (!value) { setMon(''); setDay(''); } }, [value]);
+  const maxDay = mon ? new Date(2024, Number(mon), 0).getDate() : 31; // 2月は29日まで（うるう年の基準年）
+  const emit = (m, d) => { if (m && d) onChange(`${m}/${d}`); else if (!m && !d) onChange(''); };
+  const unparsable = value && !k;
+  return (
+    <div>
+      <div className="flex gap-2 items-center">
+        <select value={mon} onChange={e=>{ const m = e.target.value ? Number(e.target.value) : ''; const lim = m ? new Date(2024, m, 0).getDate() : 31; const d = day && day > lim ? lim : day; setMon(m); setDay(d); emit(m, d); }} style={{width:'90px'}}>
+          <option value="">月</option>
+          {Array.from({length:12},(_,i)=>i+1).map(n=><option key={n} value={n}>{n}月</option>)}
+        </select>
+        <select value={day} onChange={e=>{ const d = e.target.value ? Number(e.target.value) : ''; setDay(d); emit(mon, d); }} style={{width:'90px'}}>
+          <option value="">日</option>
+          {Array.from({length:maxDay},(_,i)=>i+1).map(n=><option key={n} value={n}>{n}日</option>)}
+        </select>
+        {(mon || day) && <button type="button" onClick={()=>{ setMon(''); setDay(''); onChange(''); }} className="text-xs text-gray-400 hover:text-red-500">クリア</button>}
+      </div>
+      {unparsable && <p className="text-xs mt-1" style={{color:'#c2410c'}}>現在の値「{value}」は読み取れません。月と日を選び直してください。</p>}
+      {(mon && !day) || (!mon && day) ? <p className="text-xs mt-1" style={{color:'#c2410c'}}>月と日の両方を選んでください（片方だけでは保存されません）。</p> : null}
+    </div>
+  );
+}
+
+function MasterScreen({masters, setMasters, cases, setCases, currentUser}) {
   const [tab, setTab]               = useState('顧問先');
   // 「給与カルテ」タブでは3マスタを1画面に縦並びで表示する。karteSub は操作中（追加・編集・削除）のマスタ。保存先は各マスタのキーのまま
   const [karteSub, setKarteSub]     = useState(Object.keys(KARTE_MASTER_TABS)[0]);
@@ -6277,35 +6463,7 @@ function MasterScreen({masters, setMasters}) {
               onClose={()=>setDelItem(null)}
             />
       )}
-      {showAlert36 && (
-        <div className="modal-overlay">
-          <div className="modal-box" style={{width:'480px', maxHeight:'80vh', overflowY:'auto'}}>
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-bold text-gray-800">⚠️ 36協定 起算日が近い顧問先</h2>
-              <button onClick={()=>setShowAlert36(false)} className="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
-            </div>
-            <div className="divide-y divide-gray-100">
-              {alertCustomers.map(c=>{
-                const d = daysUntil36Kisan(c['36協定起算日']);
-                return (
-                  <div key={c.id} className="flex items-center justify-between py-3 text-sm">
-                    <div>
-                      <div className="font-semibold text-gray-800">{c.name}</div>
-                      <div className="text-gray-500 text-xs mt-0.5">起算日: {c['36協定起算日']}</div>
-                    </div>
-                    <div className={`font-bold ${d===0?'text-red-600':d<=7?'text-orange-600':'text-amber-600'}`}>
-                      {d===0?'本日':'あと'+d+'日'}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="flex justify-end mt-5">
-              <button className="btn btn-secondary" onClick={()=>setShowAlert36(false)}>閉じる</button>
-            </div>
-          </div>
-        </div>
-      )}
+      {showAlert36 && <Kyoutei36AlertModal cases={cases} setCases={setCases} masters={masters} currentUser={currentUser} onClose={()=>setShowAlert36(false)} />}
     </div>
   );
 }
@@ -6724,7 +6882,7 @@ function App() {
         {screen==='月変チェック'        && <MonthlyCheckScreen checks={checks} setChecks={setChecks} masters={masters} cases={cases} setCases={setCases} currentUser={currentUser} />}
         {screen==='年更・算定案件管理'  && <AnnualUpdateScreen cases={cases} setCases={setCases} checks={checks} setChecks={setChecks} masters={masters} currentUser={currentUser} />}
         {screen==='給与計算スケジュール'&& <PayrollScheduleScreen payrolls={payrolls} setPayrolls={setPayrolls} masters={masters} setMasters={setMasters} cases={cases} checks={checks} currentUser={currentUser} />}
-        {screen==='マスタ管理'          && <MasterScreen masters={masters} setMasters={setMasters} />}
+        {screen==='マスタ管理'          && <MasterScreen masters={masters} setMasters={setMasters} cases={cases} setCases={setCases} currentUser={currentUser} />}
       </div>
 
     </div>
