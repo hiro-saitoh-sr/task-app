@@ -6583,8 +6583,19 @@ function App() {
     ]).then(([csSnap, msSnap, ckSnap, prSnap, ratesSnap, snapsSnap]) => {
       const migrateSpot = arr => arr.map(c => c.customerName === 'スポット' ? {...c, customerName: 'その他（直接入力）'} : c);
 
+      // 保存待ち（debounceタイマー作動中）の種別は、読み込んだ古い値で上書きしない（2026-12-20）
+      // 読み込み開始時ではなく反映直前に判定する：読み込み中に行った変更も消さないため
+      const pendingCases     = saveTimerRef.current      !== null;
+      const pendingMasters   = mastersTimerRef.current   !== null;
+      const pendingChecks    = checksTimerRef.current    !== null;
+      const pendingPayrolls  = payrollsTimerRef.current  !== null;
+      const pendingRates     = ratesTimerRef.current     !== null;
+      const pendingSnapshots = snapshotsTimerRef.current !== null;
+
       const loadedCases = fbToCases(csSnap.val());
-      if (loadedCases && loadedCases.length > 0) {
+      if (pendingCases) {
+        // 保存待ちの変更を優先（2秒以内に保存される）
+      } else if (loadedCases && loadedCases.length > 0) {
         const migratedCases = migrateSpot(loadedCases);
         const caseChanged = migratedCases.some((c,i) => c.customerName !== loadedCases[i].customerName);
         casesRef.current = migratedCases; setCasesState(migratedCases); save(SK.cases, migratedCases);
@@ -6594,7 +6605,9 @@ function App() {
       }
 
       const loadedMasters = msSnap.val();
-      if (loadedMasters && loadedMasters.customers && [3, 4, MASTER_VERSION].includes(loadedMasters.version)) {
+      if (pendingMasters) {
+        // 保存待ちの変更を優先
+      } else if (loadedMasters && loadedMasters.customers && [3, 4, MASTER_VERSION].includes(loadedMasters.version)) {
         const fromVersion = loadedMasters.version;
         let custs = loadedMasters.customers;
         if (fromVersion === 3) custs = migrateCustomersV3toV4(custs);
@@ -6613,7 +6626,9 @@ function App() {
       }
 
       const loadedChecks = fbToChecks(ckSnap.val());
-      if (loadedChecks && loadedChecks.length > 0) {
+      if (pendingChecks) {
+        // 保存待ちの変更を優先
+      } else if (loadedChecks && loadedChecks.length > 0) {
         const migratedChecks = migrateSpot(loadedChecks);
         const checkChanged = migratedChecks.some((c,i) => c.customerName !== loadedChecks[i].customerName);
         checksRef.current = migratedChecks; setChecksRaw(migratedChecks); save(SK.checks, {version: CHECKS_VERSION, data: migratedChecks});
@@ -6623,17 +6638,23 @@ function App() {
       }
 
       const loadedPayrolls = fbToPayrolls(prSnap.val());
-      if (loadedPayrolls && loadedPayrolls.length > 0) {
+      if (pendingPayrolls) {
+        // 保存待ちの変更を優先
+      } else if (loadedPayrolls && loadedPayrolls.length > 0) {
         payrollsRef.current = loadedPayrolls; setPayrollsRaw(loadedPayrolls); save(SK.payrolls, {version: PAYROLL_VERSION, data: loadedPayrolls});
       } else {
         db.ref('payrolls').set(arrToFbObj(payrollsRef.current));
       }
 
-      const loadedRates = ratesSnap.val() || {};
-      payrollRatesRef.current = loadedRates; setPayrollRatesRaw(loadedRates);
+      if (!pendingRates) {
+        const loadedRates = ratesSnap.val() || {};
+        payrollRatesRef.current = loadedRates; setPayrollRatesRaw(loadedRates);
+      }
 
-      const loadedSnapshots = snapsSnap.val() || {};
-      billingSnapshotsRef.current = loadedSnapshots; setBillingSnapshotsRaw(loadedSnapshots);
+      if (!pendingSnapshots) {
+        const loadedSnapshots = snapsSnap.val() || {};
+        billingSnapshotsRef.current = loadedSnapshots; setBillingSnapshotsRaw(loadedSnapshots);
+      }
 
       setSyncStatus('saved');
     }).catch(e => {
