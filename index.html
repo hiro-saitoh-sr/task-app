@@ -785,10 +785,30 @@ function buildCustomerMasterExportRows(customers) {
 }
 
 const PROCEDURE_MASTER_EXCEL_HEADERS = ['id', '手続き名', 'グループ', '日付フィールド設定', '対象人数入力', '標準請求金額'];
-const ASSIGNEE_MASTER_EXCEL_HEADERS  = ['id', '名称', 'メールアドレス', 'メール署名', 'あいさつ文'];
+const ASSIGNEE_MASTER_EXCEL_HEADERS  = ['id', '名称', 'メールアドレス', 'メール署名', 'あいさつ文', '退職済み'];
 const PARTNER_MASTER_BASE_HEADERS    = ['id', '名称', '担当者名', 'メールアドレス', '担当顧問先'];
 
 const masterList = v => Array.isArray(v) ? v.filter(Boolean) : (v && typeof v === 'object' ? Object.values(v).filter(Boolean) : []);
+
+// 担当者マスタの「退職済み」（2026-12-20、利用者依頼）。退職済み: true の担当者はマスタに残したまま、新しい割り当ての候補に出さない。
+// 案件等の記録は担当者名を文字で持つため、過去の記録の表示は変わらない。キーが無い担当者（既存データ）は在籍中。
+// 「退職済み」の変更と担当者の削除は齊藤さん（hiro@saitoh-sr.com）のみ（画面上の制限。MasterScreen・MasterItemModal）。
+const isRetiredAssignee = a => !!(a && a.退職済み === true);
+const isRetiredAssigneeName = (assignees, name) => !!name && masterList(assignees).some(a => a.name === name && isRetiredAssignee(a));
+// 担当者ドロップダウンの選択肢（先頭の「選択してください」等は各画面側に置く）。
+//   割り当て用（includeRetired=false）: 在籍中の担当者だけ。ただし、開いた記録に入っている担当者が退職済み・マスタ外のときは、
+//     その名前を残す（退職済みは「（退職）」付き）＝空欄に見えたり、気づかず別の人に置き換わったりしない。
+//   絞り込み用（includeRetired=true）: 過去の記録を探せるよう、退職済みも最後に「（退職）」付きで並べる。
+function assigneeOptions(assignees, current, includeRetired) {
+  const list = masterList(assignees);
+  const opts = list.filter(a => !isRetiredAssignee(a)).map(a => ({key: a.id, value: a.name, label: a.name}));
+  if (includeRetired) list.filter(isRetiredAssignee).forEach(a => opts.push({key: a.id, value: a.name, label: `${a.name}（退職）`}));
+  const cur = String(current || '');
+  if (cur && !opts.some(o => o.value === cur)) {
+    opts.push({key: '__current', value: cur, label: isRetiredAssigneeName(list, cur) ? `${cur}（退職）` : cur});
+  }
+  return opts.map(o => <option key={o.key} value={o.value}>{o.label}</option>);
+}
 // 顧問先マスタ一覧用：契約サービスを省略形で「・」区切り（並びは労務→給与→処遇で固定、未契約は空文字）
 const CONTRACT_SERVICE_SHORT = [['労務顧問','労務'],['給与計算','給与'],['処遇改善加算','処遇']];
 const contractServicesShort = c => {
@@ -821,6 +841,7 @@ function buildAssigneeMasterExportRows(assignees) {
     'メールアドレス': a.email || '',
     'メール署名':     a.メール署名 || '',
     'あいさつ文':     a.あいさつ文 || '',
+    '退職済み':       isRetiredAssignee(a) ? '退職済み' : '',
   }));
 }
 
@@ -1682,7 +1703,7 @@ function CaseModal({caseData, onSave, onClose, masters, currentUser}) {
               {masters.assignees.length>0 ? (
                 <select value={form.assignee} onChange={e=>set('assignee',e.target.value)}>
                   <option value="">選択してください</option>
-                  {masters.assignees.map(a=><option key={a.id} value={a.name}>{a.name}</option>)}
+                  {assigneeOptions(masters.assignees, form.assignee)}
                 </select>
               ) : (
                 <input value={form.assignee} onChange={e=>set('assignee',e.target.value)} placeholder="担当者名" />
@@ -2405,7 +2426,7 @@ function CaseListScreen({cases, setCases, masters, currentUser, checks, setCheck
               <label className="block text-xs font-semibold text-gray-500 mb-1">担当者</label>
               <select value={filter.assignee} onChange={e=>setFilter(f=>({...f,assignee:e.target.value}))} style={{width:'100%'}}>
                 <option value="">すべて</option>
-                {masters.assignees.map(a=><option key={a.id} value={a.name}>{a.name}</option>)}
+                {assigneeOptions(masters.assignees, filter.assignee, true)}
               </select>
             </div>
             {activeTab==='全件' && (
@@ -2505,7 +2526,7 @@ function CaseListScreen({cases, setCases, masters, currentUser, checks, setCheck
                       : <select value={c.assignee||''} onChange={e=>setCases(p=>p.map(x=>x.id===c.id?{...x,assignee:e.target.value}:x))}
                           className="text-xs border border-gray-200 rounded px-1 py-0.5 text-gray-700 bg-white cursor-pointer w-full">
                           <option value=""></option>
-                          {masters.assignees.map(a=><option key={a.id} value={a.name}>{a.name}</option>)}
+                          {assigneeOptions(masters.assignees, c.assignee)}
                         </select>
                     }
                   </td>
@@ -2661,7 +2682,11 @@ function Kyoutei36AlertModal({cases, setCases, masters, currentUser, onClose, pr
   const fmtDate = d => `${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日`;
 
   const openConfirm = () => {
-    setDrafts(selected.map(r => ({...draft36NextCase(cases, r.c, r.cycle), _id: r.c.id, _cycle: r.cycle, _kisan: r.c['36協定起算日']})));
+    // 前回の案件の担当者が退職済みなら空欄にする（担当者は必須なので、在籍中の担当者を選び直してもらう）
+    setDrafts(selected.map(r => {
+      const d = draft36NextCase(cases, r.c, r.cycle);
+      return {...d, assignee: isRetiredAssigneeName(masters.assignees, d.assignee) ? '' : d.assignee, _id: r.c.id, _cycle: r.cycle, _kisan: r.c['36協定起算日']};
+    }));
     setErrs({}); setDoneMsg('');
   };
   const setDraft = (i, k, v) => setDrafts(ds => ds.map((d, j) => j === i ? {...d, [k]: v} : d));
@@ -2790,7 +2815,7 @@ function Kyoutei36AlertModal({cases, setCases, masters, currentUser, onClose, pr
                     <td className="px-2 py-2">
                       <select value={d.assignee} onChange={e=>setDraft(i,'assignee',e.target.value)}>
                         <option value="">（未設定）</option>
-                        {masterList(masters.assignees).map(a=><option key={a.id} value={a.name}>{a.name}</option>)}
+                        {assigneeOptions(masters.assignees, d.assignee)}
                       </select>
                     </td>
                     <td className="px-2 py-2"><input value={d.memo} onChange={e=>setDraft(i,'memo',e.target.value)} /></td>
@@ -3529,7 +3554,7 @@ function MonthlyCheckModal({item, onSave, onClose, masters, currentUser}) {
               <label className="block text-sm font-semibold text-gray-600 mb-1">担当者</label>
               <select value={form.assignee} onChange={e=>set('assignee',e.target.value)}>
                 <option value="">選択してください</option>
-                {masters.assignees.map(a=><option key={a.id} value={a.name}>{a.name}</option>)}
+                {assigneeOptions(masters.assignees, form.assignee)}
               </select>
             </div>
             <div>
@@ -3670,7 +3695,7 @@ function AnnualBulkModal({cases, masters, onRegister, onClose}) {
               <label className="block text-sm font-semibold text-gray-600 mb-1">④ 担当者</label>
               <select value={assignee} onChange={e=>setAssignee(e.target.value)}>
                 <option value="">選択してください</option>
-                {masters.assignees.map(a=><option key={a.id} value={a.name}>{a.name}</option>)}
+                {assigneeOptions(masters.assignees, assignee)}
               </select>
             </div>
             <div>
@@ -3844,7 +3869,7 @@ function AnnualEditModal({caseData, onSave, onClose, masters, currentUser}) {
               {masters.assignees.length > 0
                 ? <select value={form.assignee} onChange={e => set('assignee', e.target.value)}>
                     <option value="">選択してください</option>
-                    {masters.assignees.map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+                    {assigneeOptions(masters.assignees, form.assignee)}
                   </select>
                 : <input value={form.assignee} onChange={e => set('assignee', e.target.value)} placeholder="担当者名" />
               }
@@ -4064,7 +4089,7 @@ function AnnualUpdateScreen({cases, setCases, checks, setChecks, masters, curren
               <label className="block text-xs font-semibold text-gray-500 mb-1">担当者</label>
               <select value={filterAssignee} onChange={e=>setFilterAssignee(e.target.value)} style={{width:'100%'}}>
                 <option value="">すべて</option>
-                {masters.assignees.map(a=><option key={a.id} value={a.name}>{a.name}</option>)}
+                {assigneeOptions(masters.assignees, filterAssignee, true)}
               </select>
             </div>
             <div style={{flex:'1 1 105px', maxWidth:'135px'}}>
@@ -4153,7 +4178,7 @@ function AnnualUpdateScreen({cases, setCases, checks, setChecks, masters, curren
                           : <select value={c.assignee||''} onChange={e=>setCases(p=>p.map(x=>x.id===c.id?{...x,assignee:e.target.value}:x))}
                               className="text-xs border border-gray-200 rounded px-1 py-0.5 text-gray-700 bg-white cursor-pointer w-full">
                               <option value=""></option>
-                              {masters.assignees.map(a=><option key={a.id} value={a.name}>{a.name}</option>)}
+                              {assigneeOptions(masters.assignees, c.assignee)}
                             </select>
                         }
                       </td>
@@ -4797,8 +4822,7 @@ function PayrollKarteModal({payroll, masters, currentUser, onSave, onClose, init
                     <label className="block text-sm font-semibold text-gray-600 mb-1">担当者</label>
                     <select value={form.assignee} onChange={e=>set('assignee',e.target.value)}>
                       <option value="">選択してください</option>
-                      {assignees.map(a=><option key={a.id} value={a.name}>{a.name}</option>)}
-                      {form.assignee && !assignees.some(a=>a.name===form.assignee) && <option value={form.assignee}>{form.assignee}</option>}
+                      {assigneeOptions(assignees, form.assignee)}
                     </select>
                   </div>
                   {field({label:'給与締め日', k:'締日', ph:'例：末日、20日'})}
@@ -4867,7 +4891,7 @@ function PayrollCustomerModal({item, onSave, onClose, masters}) {
               <label className="block text-sm font-semibold text-gray-600 mb-1">担当者</label>
               <select value={form.assignee} onChange={e=>set('assignee',e.target.value)}>
                 <option value="">選択してください</option>
-                {masters.assignees.map(a=><option key={a.id} value={a.name}>{a.name}</option>)}
+                {assigneeOptions(masters.assignees, form.assignee)}
               </select>
             </div>
           </div>
@@ -5788,7 +5812,7 @@ function CustomerDetailModal({item, onClose, onEdit, partners}) {
   );
 }
 
-function MasterItemModal({title, item, onSave, onClose, showNo, tab, assignees, partners, existingNames}) {
+function MasterItemModal({title, item, onSave, onClose, showNo, tab, assignees, partners, existingNames, canEditRetired}) {
   const defForm = {no:'', name:'', グループ:'', 必須日付フィールド:[], 業種:'', 代表者名:'', 担当者名:'', 代表者メール:'', 担当者メール:'', CC1名:'', CC1メール:'', CC2名:'', CC2メール:'', CC3名:'', CC3メール:'', 事務所担当者:'', 決算月:'', 契約サービス:[], '36協定起算日':'', 'その他労使協定の届出':'', '東京SR特別加入':''};
   const [form, setForm] = useState(item ? {...defForm, ...item} : defForm);
   const set = (k,v) => setForm(f=>({...f,[k]:v}));
@@ -5857,6 +5881,9 @@ function MasterItemModal({title, item, onSave, onClose, showNo, tab, assignees, 
             saved.メール署名 = signature;
             saved.あいさつ文 = greeting;
             delete saved.署名用フルネーム;
+            // 退職済み：齊藤さんだけが変更できる。それ以外の人が保存したときは元の値のまま。在籍中はキー自体を持たせない
+            const retired = canEditRetired ? saved.退職済み === true : isRetiredAssignee(item);
+            if (retired) saved.退職済み = true; else delete saved.退職済み;
             onSave(saved);
             return;
           }
@@ -5897,6 +5924,19 @@ function MasterItemModal({title, item, onSave, onClose, showNo, tab, assignees, 
               <label className="block text-sm font-semibold text-gray-600 mb-1">あいさつ文 <span className="text-red-500">*</span></label>
               <input value={form.あいさつ文||''} onChange={e=>set('あいさつ文',e.target.value)} placeholder="例：齊藤" />
               <p className="text-xs text-gray-500 mt-1">納品メールの「社会保険労務士齊藤事務所の〇〇でございます。」の〇〇に入ります。</p>
+            </div>
+          )}
+          {tab==='担当者' && (
+            <div className="mb-3">
+              <label className="flex items-center gap-2 text-sm font-semibold text-gray-600" style={{cursor: canEditRetired ? 'pointer' : 'default'}}>
+                <input type="checkbox" checked={form.退職済み===true} disabled={!canEditRetired}
+                  onChange={e=>set('退職済み', e.target.checked)} style={{width:'16px', height:'16px'}} />
+                退職済み（新しい割り当ての候補に出さない）
+              </label>
+              <p className="text-xs text-gray-500 mt-1">
+                マスタには残り、過去の案件等の担当者名はそのまま表示されます。絞り込みでは「（退職）」付きで選べます。
+                {!canEditRetired && <span className="text-orange-600">　変更は齊藤さんのみできます。</span>}
+              </p>
             </div>
           )}
           {tab==='手続き' && (
@@ -6016,7 +6056,7 @@ function MasterItemModal({title, item, onSave, onClose, showNo, tab, assignees, 
               {(assignees||[]).length>0 ? (
                 <select value={form.事務所担当者||''} onChange={e=>set('事務所担当者',e.target.value)}>
                   <option value="">選択してください</option>
-                  {assignees.map(a=><option key={a.id} value={a.name}>{a.name}</option>)}
+                  {assigneeOptions(assignees, form.事務所担当者)}
                 </select>
               ) : (
                 <input value={form.事務所担当者||''} onChange={e=>set('事務所担当者',e.target.value)} placeholder="担当者名" />
@@ -6263,8 +6303,16 @@ function MasterScreen({masters, setMasters, cases, setCases, currentUser}) {
   })();
 
   const getNewId = () => (masters.nextId||9000) + 1;
+  // 担当者の「退職済み」の変更・担当者の削除は齊藤さんのみ（画面上の制限）
+  const isHiro = currentUser?.email === 'hiro@saitoh-sr.com';
 
-  const handleSave = form => {
+  const handleSave = rawForm => {
+    // 齊藤さん以外の保存では、担当者の「退職済み」を元の値（新規は在籍中）に保つ（MasterItemModal と二重の保護）
+    let form = rawForm;
+    if (listKey === 'assignees' && !isHiro) {
+      form = {...rawForm};
+      if (editItem && isRetiredAssignee(editItem)) form.退職済み = true; else delete form.退職済み;
+    }
     const newId = getNewId();
     const update = l => editItem ? l.map(i=>i.id===editItem.id?{...form,id:editItem.id}:i) : [...l,{...form,id:newId}];
     setMasters(m => ({...m, [listKey]: update(baseList(m)), nextId: editItem ? m.nextId : newId}));
@@ -6277,6 +6325,7 @@ function MasterScreen({masters, setMasters, cases, setCases, currentUser}) {
       const isCurrentlyTerminated = delItem.terminated;
       setMasters(m=>({...m,[listKey]:(m[listKey]||[]).map(i=>i.id===delItem.id?{...i,terminated:!isCurrentlyTerminated}:i)}));
     } else {
+      if (listKey === 'assignees' && !isHiro) { setDelItem(null); return; } // 担当者の削除は齊藤さんのみ
       setMasters(m=>({...m,[listKey]:baseList(m).filter(i=>i.id!==delItem.id)}));
     }
     setDelItem(null);
@@ -6395,13 +6444,15 @@ function MasterScreen({masters, setMasters, cases, setCases, currentUser}) {
               <tbody className="divide-y divide-gray-100">
                 {list.map(item=>{
                   const is36Alert = tab==='顧問先' && (()=>{const d=daysUntil36Kisan(item['36協定起算日']);return d!==null&&d>=0&&d<=50;})();
+                  const isRetired = tab==='担当者' && isRetiredAssignee(item);
                   return (
                   <tr key={item.id}
-                    className={`group ${item.terminated?'bg-gray-50 opacity-60':is36Alert?'':'hover:bg-gray-50'}`}
+                    className={`group ${item.terminated||isRetired?'bg-gray-50 opacity-60':is36Alert?'':'hover:bg-gray-50'}`}
                     style={is36Alert&&!item.terminated?{backgroundColor:'#fff7ed'}:{}}>
                     {tab==='顧問先' && <td className="px-3 py-3 text-gray-500 text-sm">{item.no}</td>}
                     <td className="px-4 py-3 font-medium" style={{color:item.terminated?'#9ca3af':'#1f2937'}}>
                       {item.terminated && <span className="inline-block mr-1.5 text-xs bg-gray-200 text-gray-500 rounded px-1 font-semibold">解除</span>}
+                      {isRetired && <span className="inline-block mr-1.5 text-xs bg-gray-200 text-gray-500 rounded px-1 font-semibold">退職</span>}
                       {tab==='顧問先'
                         ? <button onClick={()=>setViewItem(item)} style={{background:'none',border:'none',padding:0,cursor:'pointer',color:item.terminated?'#9ca3af':'#1f2937',fontWeight:'500',textAlign:'left'}} className="hover:underline">{item.name}</button>
                         : tab==='提携先'
@@ -6455,7 +6506,9 @@ function MasterScreen({masters, setMasters, cases, setCases, currentUser}) {
                               className={`text-xs px-3 py-1 rounded font-medium ${item.terminated?'bg-gray-100 text-gray-500 hover:bg-blue-50 hover:text-blue-600':'bg-orange-50 text-orange-600 hover:bg-orange-100'}`}>
                               {item.terminated?'解除取消':'契約解除'}
                             </button>
-                          : <button onClick={()=>setDelItem(item)} className="text-xs px-3 py-1 bg-red-50 text-red-600 rounded hover:bg-red-100 font-medium">削除</button>
+                          : (tab==='担当者' && !isHiro)
+                            ? <button disabled title="担当者の削除は齊藤さんのみできます（退職した担当者は削除せず「退職済み」にします）" className="text-xs px-3 py-1 bg-gray-100 text-gray-400 rounded font-medium" style={{cursor:'not-allowed'}}>削除</button>
+                            : <button onClick={()=>setDelItem(item)} className="text-xs px-3 py-1 bg-red-50 text-red-600 rounded hover:bg-red-100 font-medium">削除</button>
                         }
                       </div>
                     </td>
@@ -6502,6 +6555,7 @@ function MasterScreen({masters, setMasters, cases, setCases, currentUser}) {
           existingNames={karteTab ? rawList.filter(i=>!editItem||i.id!==editItem.id).map(i=>String(i.name||'').trim()) : null}
           assignees={masters.assignees||[]}
           partners={masterList(masters.partners)}
+          canEditRetired={isHiro}
         />
       )}
       {delItem && (
@@ -6517,7 +6571,7 @@ function MasterScreen({masters, setMasters, cases, setCases, currentUser}) {
             />
           : <ConfirmModal
               title={`「${delItem.name}」を削除しますか？`}
-              body={karteTab ? '※入力済みのカルテの値は変わりません。' : '※既存の案件データには影響しません。'}
+              body={karteTab ? '※入力済みのカルテの値は変わりません。' : tab==='担当者' ? '※既存の案件データには影響しません。退職した担当者は、削除せずに編集画面の「退職済み」にすると、マスタに残したまま割り当て候補から外せます。' : '※既存の案件データには影響しません。'}
               onConfirm={handleDelete}
               onClose={()=>setDelItem(null)}
             />
