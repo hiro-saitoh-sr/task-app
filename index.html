@@ -13,7 +13,6 @@
   <script src="https://unpkg.com/@babel/standalone@7.23.10/babel.min.js"></script>
   <script src="https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="initial_data.js"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <!-- Firebase SDK (compat) -->
   <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
@@ -326,15 +325,9 @@ function loadCases() {
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        const initialMap = Object.fromEntries(INITIAL_DATA.map(c => [c.id, c]));
-        // INITIAL_DATA に対応する案件は billingAmount を常に Excel 値で上書き
-        // （NaN・不正値・旧キャッシュを一掃する）
+        // 初期データ（initial_data.js）は個人データを含むため公開停止・削除した（2026-12-20）。
+        // キャッシュの billingAmount は数値検証のみ行う（本番DBの読み込み後はDBの値で置き換わる）
         return parsed.map(c => {
-          const orig = initialMap[c.id];
-          if (orig) {
-            return {...c, billingAmount: orig.billingAmount};
-          }
-          // ユーザーが追加した新規案件は既存の billingAmount を保持しつつ数値検証
           const amt = c.billingAmount;
           const safe = (amt === '' || amt == null) ? '' : isNaN(Number(amt)) ? '' : String(Number(amt));
           return {...c, billingAmount: safe};
@@ -342,7 +335,7 @@ function loadCases() {
       }
     }
   } catch(e){}
-  return INITIAL_DATA;
+  return [];
 }
 
 function loadChecks() {

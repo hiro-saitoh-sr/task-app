@@ -10,3 +10,6 @@ read_excel.ps1
 
 # Node.js dependencies
 node_modules/
+
+# 個人データを含む初期データ（2026-12-20 公開停止・履歴から削除。再追加しない）
+initial_data.js
