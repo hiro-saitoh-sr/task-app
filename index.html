@@ -1523,8 +1523,8 @@ function CaseModal({caseData, onSave, onClose, masters, currentUser}) {
 
   const handleSubmit = e => {
     e.preventDefault();
-    if (!form.customerName.trim() || !form.procedure.trim()) { alert('顧客名と手続き内容は必須です。'); return; }
-    const amt = form.billingAmount.trim();
+    if (!String(form.customerName ?? '').trim() || !String(form.procedure ?? '').trim()) { alert('顧客名と手続き内容は必須です。'); return; }
+    const amt = String(form.billingAmount ?? '').trim();
     if (amt !== '' && amt !== '請求なし' && isNaN(Number(amt))) {
       alert('請求金額には半角数字（例：2500）または「請求なし」を入力してください。');
       return;
