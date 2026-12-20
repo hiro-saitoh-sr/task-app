@@ -52,7 +52,7 @@
 
 ## 注意事項
 - 事務所の要のシステムのため、既存データに影響する変更は慎重に行う
-- Firebase Rulesは変更しない（cases・mastersは.read: true、書き込みは認証必須）
+- Firebase Rules（共有ルールの正本は labor-notice-app の `database.rules.json`、firebase-migration ブランチ）：cases・masters を含むDB全体は、メール確認済みの hiro・kawahara・soeda の3アカウントだけが読み書きできる（2026-12-20に cases・masters の誰でも読める設定を廃止）。業務監査員GASは hiro@ のOAuthトークンで読む。ルールの変更は利用者の承認が必要
 - 変更時はブラウザで動作確認してから push
 - 個人名は使用しない（「正社員さん」「パートさん」で統一）
 

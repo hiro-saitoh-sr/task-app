@@ -52,7 +52,7 @@
 
 ## 注意事項
 - 事務所の要のシステムのため、既存データに影響する変更は慎重に行う
-- Firebase Rulesは変更しない（cases・mastersは.read: true、書き込みは認証必須）
+- Firebase Rules（共有ルールの正本は labor-notice-app の `database.rules.json`、firebase-migration ブランチ）：cases・masters を含むDB全体は、メール確認済みの hiro・kawahara・soeda の3アカウントだけが読み書きできる（2026-12-20に cases・masters の誰でも読める設定を廃止）。業務監査員GASは hiro@ のOAuthトークンで読む。ルールの変更は利用者の承認が必要
 - 変更時はブラウザで動作確認してから push
 - 個人名は使用しない（「正社員さん」「パートさん」で統一）
 
@@ -73,7 +73,7 @@
 - 担当者マスタの「退職済み」（2026-12-20）：`masters/assignees/{n}/退職済み: true`（在籍中はキーなし）。マスタに残したまま、案件等の割り当て候補（担当者ドロップダウン12か所、`assigneeOptions`）から外す。開いた記録の担当者が退職者なら「〇〇（退職）」で残し、絞り込みでは退職者も最後に「（退職）」付きで選べる。36協定の次回分作成は前回担当者が退職者なら空欄。マスタ一覧はグレー＋「退職」表示、Excel出力に「退職済み」列。退職済みの変更と担当者の削除は齊藤さん（hiro@）のみ（画面上の制限。Firebase Rulesは変更していない）
 
 ## 業務監査員Ver.0との連携
-- 業務監査員GASがcasesとmastersを参照する
+- 業務監査員GASがcasesとmastersを参照する（2026-12-20から `kanshainFetchDb_` で hiro@ のOAuthトークンを付けて読む。`appsscript.json` に firebase.database・userinfo.email スコープを追加済み）
 - 毎朝8時にGoogle Chatへ通知
 - 監査項目:
   - 対象年月超過案件
