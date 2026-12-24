@@ -4904,7 +4904,8 @@ function PayrollCustomerModal({item, onSave, onClose, masters}) {
    payrolls/{id}/申し送り = { [noteId]: {id, ym:'YYYY-MM', memo, createdAt, createdBy, checkedAt?, checkedBy?} }
    ・申し送りがない顧問先はキー自体を持たない（既存データの形は変わらない）
    ・確認済み（checkedAt あり）は削除せず履歴として残す。通常の一覧には未確認のみ表示
-   ・対象年月に未確認の申し送りがある月は、月次データ入力で「納品済」になる保存を止める
+   ・対象年月に未確認の申し送りがある月は「納品済」にしない（一覧の判定 payrollMonthStatus。納品済だった月に後から
+     追加した場合も進行中に戻り、確認すると戻る）。月次データ入力で新たに「納品済」になる保存も止める
 ══════════════════════════════════════════ */
 const noteYM = (y, m) => `${y}-${String(m).padStart(2,'0')}`;
 const noteYMLabel = ym => { const m = String(ym||'').match(/^(\d{4})-(\d{2})$/); return m ? `${m[1]}年${Number(m[2])}月` : String(ym||''); };
@@ -4923,6 +4924,21 @@ const monthPayrollNotes = (p, y, m) => payrollNotes(p)
 // 月次データ入力の「関連する案件」の確認チェック（2026-12-18追加）
 // payrolls/{id}/関連確認/{'YYYY-MM'}/{key} = {label, checkedAt, checkedBy}  key：案件 case_{casesのid}／月変 check_{checksのid}
 const relatedConfirms = (p, y, m) => ((p && p.関連確認) || {})[noteYM(y, m)] || {};
+// 納品済に必要な入力が揃っているか（申し送りは含まない）。taxOn：顧問先マスタの「給与明細一覧を税理士にも送付」がON
+// 給与：給与明細納品日＋（taxOnなら）税理士へも納品済
+// 賞与：「今月は賞与支給あり」（賞与支給あり: true）の月だけ、賞与人数・賞与明細納品日＋（taxOnなら）賞与も税理士へ納品済 も必要（2026-12-24追加）
+//   オフの月は賞与の入力が残っていても判定に使わない（この項目ができる前の月はすべてオフ）
+const filled = v => String(v ?? '').trim() !== '';
+const payrollInputsDone = (md, taxOn) => !!(md && filled(md.納品日) && (!taxOn || md.税理士納品済)
+  && (!md.賞与支給あり || (filled(md.賞与人数) && filled(md.賞与納品日) && (!taxOn || md.賞与税理士納品済))));
+// 一覧の進捗：done 納品済／wip 進行中／none 未着手。保存せず表示のたびに判定する
+const payrollMonthStatus = (p, y, m, taxOn) => {
+  const md = p.yearData && p.yearData[y] && p.yearData[y][m];
+  if (!md) return 'none';
+  if (payrollInputsDone(md, taxOn) && pendingPayrollNotes(p, y, m).length === 0) return 'done';
+  if (md.受取日||md.送信日||md.人数||md.納品日||md.税理士納品済||md.賞与支給あり) return 'wip';
+  return 'none';
+};
 const checkedPayrollNotes = p => payrollNotes(p)
   .filter(n => n.checkedAt)
   .sort((a, b) => String(b.checkedAt||'').localeCompare(String(a.checkedAt||'')));
@@ -5048,15 +5064,26 @@ function PayrollMonthModal({payroll, month, year, cases, checks, masters, onSave
   // 送付先の税理士は提携先マスタの「担当顧問先」から自動検索（1件のみのとき名称を表示、0件・複数件は注意喚起）
   const taxPartners = showTaxDelivery ? findTaxPartners(masters.partners, payroll.customerName) : [];
   const taxWarn = showTaxDelivery ? taxPartnerWarning(taxPartners) : null;
+  const bonusOn = !!form.賞与支給あり;
+  const hiddenBonus = !bonusOn && [filled(md.賞与人数) && `賞与人数 ${md.賞与人数}`, filled(md.賞与納品日) && `賞与明細納品日 ${md.賞与納品日}`].filter(Boolean).join('、');
+  const pendingNoteCount = pendingPayrollNotes(notesPayroll, year, month).length;
+  const blocksOnNotes = !payrollInputsDone(md, showTaxDelivery);
   // 未チェックならキーを持たせない（既存の月次データにフィールドが増えない）
   const handleSubmit = e => {
     e.preventDefault();
     const saved = {...form};
     if (saved.税理士納品済) saved.税理士納品済 = true; else delete saved.税理士納品済;
-    // 保存結果が「納品済」（一覧の判定 getStatus と同じ条件）になるのに、この月に未確認の申し送り事項があれば保存しない
-    const willBeDone = String(saved.納品日||'').trim() && (!showTaxDelivery || saved.税理士納品済);
-    const pendingCount = pendingPayrollNotes(notesPayroll, year, month).length + uncheckedRelatedCount;
-    if (willBeDone && pendingCount > 0) {
+    // 「今月は賞与支給あり」がオフなら、画面で隠れている賞与の値は保存済みのまま変えない（賞与人数は請求集計でも使うため消さない）
+    if (saved.賞与支給あり) saved.賞与支給あり = true;
+    else {
+      delete saved.賞与支給あり;
+      saved.賞与人数 = md.賞与人数 ?? ''; saved.賞与納品日 = md.賞与納品日 ?? ''; saved.賞与税理士納品済 = md.賞与税理士納品済;
+    }
+    if (saved.賞与税理士納品済) saved.賞与税理士納品済 = true; else delete saved.賞与税理士納品済;
+    // 保存結果が「納品済」の入力（一覧の判定と同じ payrollInputsDone）になるのに、この月に未確認の申し送り事項・関連する案件があれば保存しない
+    // ただし、すでに入力が揃っていた月に後から申し送りが追加された場合は、未確認でも賞与人数等を保存できる（一覧は確認するまで進行中のまま）
+    const willBeDone = payrollInputsDone(saved, showTaxDelivery);
+    if (willBeDone && ((blocksOnNotes && pendingNoteCount > 0) || uncheckedRelatedCount > 0)) {
       // alertは使わない（ダイアログを閉じたときのfocus再読込で保存前の値が読み込まれ、続けてチェック等をすると直前の変更が上書きされ得るため）。画面内に表示する
       setBlockMsg(true);
       return;
@@ -5208,15 +5235,41 @@ function PayrollMonthModal({payroll, month, year, cases, checks, masters, onSave
           )}
           <div className="border-t pt-4 mb-6">
             <p className="text-xs text-gray-500 font-semibold mb-3 uppercase tracking-wide">賞与（臨時・該当月のみ）</p>
-            <div className="grid grid-cols-2 gap-4">
-              <div><label className="block text-sm font-semibold text-gray-600 mb-1">賞与人数</label><input value={form.賞与人数} onChange={e=>set('賞与人数',e.target.value)} placeholder="例：5" /></div>
-              <div><label className="block text-sm font-semibold text-gray-600 mb-1">賞与明細納品日</label><input value={form.賞与納品日} onChange={e=>set('賞与納品日',e.target.value)} placeholder="例：25" /></div>
-            </div>
+            <label className="flex items-center gap-3 cursor-pointer select-none rounded-lg px-4 py-3 text-base font-semibold"
+              style={bonusOn
+                ? {background:'#eff6ff', border:'2px solid #60a5fa', color:'#1e40af'}
+                : {background:'#f9fafb', border:'2px solid #e5e7eb', color:'#4b5563'}}>
+              <input type="checkbox" checked={bonusOn} onChange={e=>set('賞与支給あり',e.target.checked)}
+                style={{width:'22px',height:'22px',cursor:'pointer',flexShrink:0}} />
+              <span>今月は賞与支給あり</span>
+            </label>
+            {hiddenBonus && (
+              <p className="mt-1 text-xs text-gray-500">※ 入力済み：{hiddenBonus}（賞与人数は請求集計に使われます。変更・削除するにはチェックを入れてください）</p>
+            )}
+            {bonusOn && (
+              <div className="grid grid-cols-2 gap-4 mt-4">
+                <div><label className="block text-sm font-semibold text-gray-600 mb-1">賞与人数</label><input value={form.賞与人数} onChange={e=>set('賞与人数',e.target.value)} placeholder="例：5" /></div>
+                <div><label className="block text-sm font-semibold text-gray-600 mb-1">賞与明細納品日</label><input value={form.賞与納品日} onChange={e=>set('賞与納品日',e.target.value)} placeholder="例：25" /></div>
+              </div>
+            )}
+            {bonusOn && showTaxDelivery && (
+              <label className="mt-4 flex items-center gap-3 cursor-pointer select-none rounded-lg px-4 py-3 text-base font-semibold"
+                style={form.賞与税理士納品済
+                  ? {background:'#dcfce7', border:'2px solid #22c55e', color:'#166534'}
+                  : {background:'#fff7ed', border:'2px solid #fdba74', color:'#9a3412'}}>
+                <input type="checkbox" checked={!!form.賞与税理士納品済} onChange={e=>set('賞与税理士納品済',e.target.checked)}
+                  style={{width:'22px',height:'22px',cursor:'pointer',flexShrink:0,accentColor:'#16a34a'}} />
+                <span>
+                  賞与も税理士へ納品済{taxWarn ? '' : `（${taxPartners[0].name}）`}
+                  {!form.賞与税理士納品済 && <span className="ml-2 text-xs font-normal">※未納品</span>}
+                </span>
+              </label>
+            )}
           </div>
-          {blockMsg && (pendingPayrollNotes(notesPayroll, year, month).length + uncheckedRelatedCount)>0 && (
+          {blockMsg && ((blocksOnNotes ? pendingNoteCount : 0) + uncheckedRelatedCount)>0 && (
             <p className="mb-3 p-2 rounded text-sm font-semibold" style={{background:'#fee2e2',color:'#b91c1c',border:'1px solid #f87171'}}>
               ⚠️ この月（{year}年{month}月）に未確認の
-              {[pendingPayrollNotes(notesPayroll, year, month).length>0 && `申し送り事項が${pendingPayrollNotes(notesPayroll, year, month).length}件`,
+              {[pendingNoteCount>0 && `申し送り事項が${pendingNoteCount}件`,
                 uncheckedRelatedCount>0 && `関連する案件が${uncheckedRelatedCount}件`].filter(Boolean).join('、')}
               あります。確認してチェックを入れてから「納品済」にしてください。（給与明細納品日{showTaxDelivery ? '・税理士へも納品済' : ''}を空欄にすれば、他の項目は保存できます）
             </p>
@@ -5325,15 +5378,7 @@ function PayrollScheduleScreen({payrolls, setPayrolls, masters, setMasters, case
   const taxSendCustomerNames = useMemo(
     () => new Set(masterList(masters.customers).filter(c => c.税理士送付).map(c => c.name)),
     [masters.customers]);
-  const getStatus = (p,year,m) => {
-    const md=p.yearData&&p.yearData[year]&&p.yearData[year][m];
-    if(!md) return 'none';
-    // 税理士送付ONの顧問先は「給与明細納品日」と「税理士へも納品済」の両方で納品済（片方のみは進行中）
-    const taxOn = taxSendCustomerNames.has(p.customerName);
-    if(md.納品日 && (!taxOn || md.税理士納品済)) return 'done';
-    if(md.受取日||md.送信日||md.人数||md.賞与人数||md.賞与納品日||md.納品日||md.税理士納品済) return 'wip';
-    return 'none';
-  };
+  const getStatus = (p,year,m) => payrollMonthStatus(p, year, m, taxSendCustomerNames.has(p.customerName));
   const Badge = ({status})=>{
     const s={display:'inline-flex',alignItems:'center',justifyContent:'center',width:'26px',height:'26px',borderRadius:'50%',fontWeight:'700',fontSize:'13px'};
     if(status==='done') return <span style={{...s,background:'#bbf7d0',color:'#15803d'}}>✓</span>;
